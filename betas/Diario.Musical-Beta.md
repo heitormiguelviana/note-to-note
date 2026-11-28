@@ -399,21 +399,27 @@ let css = `
  background:var(--ntn-ui-surface)!important; color:var(--ntn-ui-text)!important; box-shadow:none!important;
  touch-action:manipulation;}
 .music-diary.ntn-visual-beta button:hover:not(:disabled) {border-color:var(--ntn-ui-accent)!important;}
-.music-diary.ntn-visual-beta .music-diary.ntn-visual-beta-add-button:first-child,.music-diary.ntn-visual-beta .music-diary.ntn-visual-beta-manual-confirm, .music-diary.ntn-visual-beta button.active, .music-diary.ntn-visual-beta button.is-active {background:var(--ntn-ui-selected)!important; border-color:var(--ntn-ui-accent)!important; color:var(--ntn-ui-text)!important;}
+.music-diary.ntn-visual-beta .music-diary-add-container .music-diary-add-button:first-child,
+.music-diary.ntn-visual-beta .music-diary-manual-confirm {background:var(--ntn-ui-selected)!important; border-color:var(--ntn-ui-accent)!important; color:var(--ntn-ui-text)!important;}
+.music-diary.ntn-visual-beta .music-diary-add-container .music-diary-add-button:nth-child(2),
+.music-diary.ntn-visual-beta .music-diary-manual-cancel {background:var(--ntn-ui-surface)!important; border-color:var(--ntn-ui-border)!important; color:var(--ntn-ui-muted)!important;}
+.music-diary.ntn-visual-beta .music-diary-view-toggle button[aria-pressed="true"] {background:var(--ntn-ui-selected)!important; border-color:var(--ntn-ui-accent)!important; color:var(--ntn-ui-text)!important;}
 .music-diary.ntn-visual-beta button:disabled {opacity:.5; cursor:default;}
 .music-diary.ntn-visual-beta :is(button,input,select,textarea,a,summary):focus-visible {outline:2px solid var(--ntn-ui-accent); outline-offset:3px;}
 .music-diary.ntn-visual-beta :is(input:not([type=checkbox]):not([type=radio]):not([type=range]),select,textarea) {
  min-height:var(--ntn-ui-control); min-width:0; max-width:100%; padding:8px 10px; border-radius:6px!important;
  background:var(--ntn-ui-bg)!important; color:var(--ntn-ui-text)!important; border:1px solid var(--ntn-ui-border)!important; font-family:inherit; font-size:12px;}
 .music-diary.ntn-visual-beta :is(input[type=checkbox],input[type=radio],input[type=range]) {accent-color:var(--ntn-ui-accent);}
-.music-diary.ntn-visual-beta .music-diary.ntn-visual-beta-stat,.music-diary.ntn-visual-beta .music-diary.ntn-visual-beta-item,.music-diary.ntn-visual-beta .music-diary.ntn-visual-beta-filter {border-radius:var(--ntn-ui-radius)!important; border-color:var(--ntn-ui-border)!important;}
-.music-diary.ntn-visual-beta .music-diary.ntn-visual-beta-heading {font-size:clamp(25px,3.5vw,34px); line-height:1.18; letter-spacing:-.035em; font-weight:750; overflow-wrap:anywhere;}
+.music-diary.ntn-visual-beta .music-diary-stat,
+.music-diary.ntn-visual-beta .music-diary-item,
+.music-diary.ntn-visual-beta .music-diary-filter-panel {border-radius:var(--ntn-ui-radius)!important; border-color:var(--ntn-ui-border)!important;}
+.music-diary.ntn-visual-beta .music-diary-heading {font-size:clamp(25px,3.5vw,34px); line-height:1.18; letter-spacing:-.035em; font-weight:750; overflow-wrap:anywhere;}
 .music-diary.ntn-visual-beta :is(h2,h3) {line-height:1.3; overflow-wrap:anywhere;}
 .music-diary.ntn-visual-beta :is(summary,label) {overflow-wrap:anywhere;}
 .music-diary.ntn-visual-beta summary {min-height:32px; cursor:pointer;}
 .music-diary.ntn-visual-beta :is(table,pre) {max-width:100%;}
 .music-diary.ntn-visual-beta pre {white-space:pre-wrap; overflow-wrap:anywhere;}
-.music-diary.ntn-visual-beta :is(.stat-value,.mm-stat-value,.music-diary.ntn-visual-beta-stat-value) {font-variant-numeric:tabular-nums;}
+.music-diary.ntn-visual-beta .music-diary-stat-value {font-variant-numeric:tabular-nums;}
 @media (max-width:650px) {
  .music-diary.ntn-visual-beta {padding:16px 12px 24px!important;}
  .music-diary.ntn-visual-beta button {min-height:44px!important;}
@@ -422,9 +428,55 @@ let css = `
 @media (prefers-reduced-motion:reduce) {
  .music-diary.ntn-visual-beta *, .music-diary.ntn-visual-beta *::before, .music-diary.ntn-visual-beta *::after {animation-duration:.01ms!important; animation-iteration-count:1!important; transition-duration:.01ms!important; scroll-behavior:auto!important;}
 }
-.music-diary.ntn-visual-beta .music-diary.ntn-visual-beta-controls {gap:8px}.music-diary.ntn-visual-beta .music-diary.ntn-visual-beta-list {gap:12px}.music-diary.ntn-visual-beta .music-diary.ntn-visual-beta-info {min-width:0}.music-diary.ntn-visual-beta .music-diary.ntn-visual-beta-title {line-height:1.3}.music-diary.ntn-visual-beta .music-diary.ntn-visual-beta-filter-hint {line-height:1.65}
+.music-diary.ntn-visual-beta .music-diary-controls-grid {gap:8px}.music-diary.ntn-visual-beta .music-diary-list {gap:12px}.music-diary.ntn-visual-beta .music-diary-info {min-width:0}.music-diary.ntn-visual-beta .music-diary-title {line-height:1.3}.music-diary.ntn-visual-beta .music-diary-filter-hint {line-height:1.65}
 @media(max-width:650px) { .music-diary.ntn-visual-beta :is(.mc-grid,.mm-diagnostics) {grid-template-columns:repeat(2,minmax(0,1fr));} .music-diary.ntn-visual-beta .mc-shell {padding:16px 12px;} }
 @media(max-width:420px) { .music-diary.ntn-visual-beta :is(.mc-grid,.mm-diagnostics) {grid-template-columns:1fr;} }
+
+/* Diário Musical Beta: biblioteca visual e editorial */
+.music-diary.ntn-visual-beta {gap:14px;padding:20px 24px 30px;border-radius:8px}
+.music-diary.ntn-visual-beta .music-diary-hero {display:flex;align-items:center;justify-content:space-between;gap:16px;padding:0 0 10px}
+.music-diary.ntn-visual-beta .music-diary-hero > div:first-child {min-width:0;flex:1 1 auto}
+.music-diary.ntn-visual-beta .music-diary-heading {font-size:clamp(23px,3vw,30px);margin:2px 0 3px}
+.music-diary.ntn-visual-beta .music-diary-description {font-size:12px}
+.music-diary.ntn-visual-beta .music-diary-stats {display:flex;flex:0 1 auto;flex-wrap:wrap;gap:4px;margin-left:auto;align-items:center;max-width:100%}
+.music-diary.ntn-visual-beta .music-diary-stat {padding:4px 9px;border:0;background:transparent;text-align:right}
+.music-diary.ntn-visual-beta .music-diary-stat-value {font-size:15px}
+.music-diary.ntn-visual-beta .music-diary-stat-label {margin:0;font-size:10px}
+.music-diary.ntn-visual-beta .music-diary-add-container {padding:0;border:0}
+.music-diary.ntn-visual-beta .music-diary-section-title {font-size:16px;font-weight:700;margin:0 0 2px}
+.music-diary.ntn-visual-beta .music-diary-section-note {font-size:11px;color:var(--ntn-ui-muted);margin-bottom:10px}
+.music-diary.ntn-visual-beta .music-diary-feature {display:grid;grid-template-columns:minmax(120px,190px) minmax(0,1fr);gap:18px;align-items:center;padding:14px;border:1px solid var(--ntn-ui-border);border-radius:8px;background:var(--ntn-ui-surface)}
+.music-diary.ntn-visual-beta .music-diary-feature img {width:100%;aspect-ratio:1;object-fit:cover;border-radius:6px;background:var(--ntn-ui-raised)}
+.music-diary.ntn-visual-beta .music-diary-feature-copy {min-width:0}
+.music-diary.ntn-visual-beta .music-diary-feature .music-diary-title {font-size:22px}
+.music-diary.ntn-visual-beta .music-diary-top-grid {display:grid;grid-template-columns:repeat(auto-fill,minmax(130px,1fr));gap:12px}
+.music-diary.ntn-visual-beta .music-diary-top-card {min-width:0}
+.music-diary.ntn-visual-beta .music-diary-top-card img {display:block;width:100%;aspect-ratio:1;object-fit:cover;border-radius:6px;background:var(--ntn-ui-raised)}
+.music-diary.ntn-visual-beta .music-diary-top-card .music-diary-title {display:block;margin-top:6px;font-size:12px}
+.music-diary.ntn-visual-beta .music-diary-top-card .music-diary-artist {margin-top:2px}
+.music-diary.ntn-visual-beta .music-diary-library-heading {display:flex;align-items:center;justify-content:space-between;gap:12px}
+.music-diary.ntn-visual-beta .music-diary-view-toggle {display:flex;gap:5px}
+.music-diary.ntn-visual-beta .music-diary-library-heading {padding-top:12px;border-top:1px solid var(--ntn-ui-border)}
+.music-diary.ntn-visual-beta .music-diary-filter-panel {padding:10px 12px;gap:9px}
+.music-diary.ntn-visual-beta .music-diary-acervo-content {gap:10px;padding:10px}
+.music-diary.ntn-visual-beta .music-diary-view-toggle button {min-height:var(--ntn-ui-control)!important;padding:6px 10px!important}
+.music-diary.ntn-visual-beta .music-diary-item {border-radius:8px}
+.music-diary.ntn-visual-beta .music-diary-list.is-grid {display:grid;grid-template-columns:repeat(auto-fill,minmax(145px,1fr));gap:14px}
+.music-diary.ntn-visual-beta .music-diary-list.is-grid .music-diary-item {padding:9px}
+.music-diary.ntn-visual-beta .music-diary-list.is-grid .music-diary-cover {width:100%;height:auto;aspect-ratio:1;flex:none}
+.music-diary.ntn-visual-beta .music-diary-list.is-grid .music-diary-info {padding-top:7px}
+.music-diary.ntn-visual-beta .music-diary-list.is-grid .music-diary-title {font-size:13px}
+.music-diary.ntn-visual-beta .music-diary-list.is-grid .music-diary-meta {margin-top:5px}
+.music-diary.ntn-visual-beta .music-diary-list.is-grid .music-diary-badge[data-catalogued] {display:inline}
+@media(max-width:650px) {
+ .music-diary.ntn-visual-beta .music-diary-hero {align-items:flex-start;flex-direction:column}
+ .music-diary.ntn-visual-beta .music-diary-stats {margin:0;text-align:left}
+ .music-diary.ntn-visual-beta .music-diary-view-toggle button {min-height:44px!important}
+ .music-diary.ntn-visual-beta .music-diary-stat {text-align:left;padding:3px 10px 3px 0}
+ .music-diary.ntn-visual-beta .music-diary-feature {grid-template-columns:minmax(90px,30%) minmax(0,1fr);gap:12px}
+ .music-diary.ntn-visual-beta .music-diary-list.is-grid {grid-template-columns:repeat(auto-fill,minmax(112px,1fr));gap:9px}
+}
+@media(max-width:380px) {.music-diary.ntn-visual-beta .music-diary-list.is-grid {grid-template-columns:repeat(2,minmax(0,1fr))}}
 /* NTN VISUAL BETA — END */
 `;
 
@@ -439,7 +491,8 @@ let mainContainer = dv.container.createEl(
 
 mainContainer.innerHTML = `<style>${css}</style>`;
 
-mainContainer.createDiv({ cls: "music-diary-hero" }).innerHTML = `
+const hero = mainContainer.createDiv({ cls: "music-diary-hero" });
+hero.innerHTML = `
   <div>
     <div class="music-diary-eyebrow">NOTE TO NOTE / BIBLIOTECA</div>
     <h2 class="music-diary-heading">Diário Musical</h2>
@@ -447,6 +500,50 @@ mainContainer.createDiv({ cls: "music-diary-hero" }).innerHTML = `
   </div>
 
 `;
+
+// ============================================================
+// 14. ESTATÍSTICAS
+// ============================================================
+
+let statsDiv = hero.createEl(
+  "div",
+  { cls: "music-diary-stats" }
+);
+
+let albumsStat = statsDiv.createEl(
+  "div",
+  { cls: "music-diary-stat" }
+);
+
+albumsStat.innerHTML = `
+
+  <div class="music-diary-stat-value">
+    🎧 ${totalAlbuns}
+  </div>
+
+  <div class="music-diary-stat-label">
+    Álbuns Registrados
+  </div>
+
+`;
+
+let ratingStat = statsDiv.createEl(
+  "div",
+  { cls: "music-diary-stat" }
+);
+
+ratingStat.innerHTML = `
+
+  <div class="music-diary-stat-value">
+    ⭐ ${mediaNotas}
+  </div>
+
+  <div class="music-diary-stat-label">
+    Média Geral
+  </div>
+
+`;
+
 
 // ============================================================
 // 7. BOTÕES
@@ -856,52 +953,41 @@ ${heading}
   }
 );
 
-// ============================================================
-// 14. ESTATÍSTICAS
-// ============================================================
-
-let statsDiv = mainContainer.createEl(
-  "div",
-  { cls: "music-diary-stats" }
-);
-
-let albumsStat = statsDiv.createEl(
-  "div",
-  { cls: "music-diary-stat" }
-);
-
-albumsStat.innerHTML = `
-
-  <div class="music-diary-stat-value">
-    🎧 ${totalAlbuns}
-  </div>
-
-  <div class="music-diary-stat-label">
-    Álbuns Registrados
-  </div>
-
-`;
-
-let ratingStat = statsDiv.createEl(
-  "div",
-  { cls: "music-diary-stat" }
-);
-
-ratingStat.innerHTML = `
-
-  <div class="music-diary-stat-value">
-    ⭐ ${mediaNotas}
-  </div>
-
-  <div class="music-diary-stat-label">
-    Média Geral
-  </div>
-
-`;
+// Destaque e seleção editorial são derivados do catálogo atual.
+const cataloguedRecent = Array.from(albuns).filter(a => getCataloguedDate(a.cataloguedAt).timestamp > 0)
+  .sort((a,b) => getCataloguedDate(b.cataloguedAt).timestamp - getCataloguedDate(a.cataloguedAt).timestamp)[0];
+const bestRated = Array.from(albuns).filter(a => typeof a.personalRating === "number" && Number.isFinite(a.personalRating) && a.personalRating >= 0 && a.personalRating <= 10)
+  .sort((a,b) => b.personalRating - a.personalRating).slice(0,5);
+if (cataloguedRecent) {
+ const section = mainContainer.createDiv({cls:"music-diary-feature-section"});
+ section.createEl("h3", {cls:"music-diary-section-title", text:"Catalogado recentemente"});
+ const feature = section.createDiv({cls:"music-diary-feature"});
+ const featureImg = feature.createEl("img", {attr:{src:String(cataloguedRecent.image || ""),alt:String(cataloguedRecent.title || cataloguedRecent.file.name), loading:"lazy"}});
+ if (!cataloguedRecent.image) featureImg.removeAttribute("src");
+ const copy = feature.createDiv({cls:"music-diary-feature-copy"});
+ copy.createEl("a", {cls:"internal-link music-diary-title",text:String(cataloguedRecent.title || cataloguedRecent.file.name),attr:{href:cataloguedRecent.file.path}});
+ copy.createDiv({cls:"music-diary-artist",text:getArtistName(cataloguedRecent.artists)});
+ const meta=copy.createDiv({cls:"music-diary-meta"});
+ if (cataloguedRecent.year) meta.createSpan({cls:"music-diary-badge",text:String(cataloguedRecent.year)});
+ const date=getCataloguedDate(cataloguedRecent.cataloguedAt); if(date.text) meta.createSpan({cls:"music-diary-badge",text:`Catalogado em ${date.text}`});
+ if(typeof cataloguedRecent.personalRating === "number" && Number.isFinite(cataloguedRecent.personalRating)) meta.createSpan({cls:"music-diary-rating",text:`★ ${cataloguedRecent.personalRating}/10`});
+}
+if (bestRated.length) {
+ const section=mainContainer.createDiv(); section.createEl("h3",{cls:"music-diary-section-title",text:"Mais bem avaliados"});
+ section.createDiv({cls:"music-diary-section-note",text:"Seus álbuns com maiores notas pessoais"});
+ const grid=section.createDiv({cls:"music-diary-top-grid"});
+ for(const album of bestRated){const card=grid.createDiv({cls:"music-diary-top-card"}); const img=card.createEl("img",{attr:{src:String(album.image||""),alt:String(album.title||album.file.name),loading:"lazy"}});if(!album.image)img.removeAttribute("src");card.createEl("a",{cls:"internal-link music-diary-title",text:String(album.title||album.file.name),attr:{href:album.file.path}});card.createDiv({cls:"music-diary-artist",text:getArtistName(album.artists)});card.createDiv({cls:"music-diary-rating",text:`★ ${album.personalRating}/10`});}
+}
 
 // ============================================================
 // 15. CONTROLES
 // ============================================================
+
+const libraryHeading = mainContainer.createDiv({cls:"music-diary-library-heading"});
+libraryHeading.createEl("h3",{cls:"music-diary-section-title",text:"Biblioteca completa"});
+const viewToggle=libraryHeading.createDiv({cls:"music-diary-view-toggle"});
+const listModeButton=viewToggle.createEl("button",{text:"Lista",attr:{type:"button","aria-pressed":"true"}});
+const gridModeButton=viewToggle.createEl("button",{text:"Capas",attr:{type:"button","aria-pressed":"false"}});
 
 let controlsDiv = mainContainer.createEl("div", { cls: "music-diary-filter-panel" });
 let controlsHead = controlsDiv.createDiv({ cls: "music-diary-filter-heading" });
@@ -990,7 +1076,7 @@ const timeUnit = diarySelect(timeRow, [
 ]);
 timeUnit.value = "months";
 const timeHint = timeGroup.body.createDiv({ cls: "music-diary-filter-hint" });
-const filterHint = controlsDiv.createDiv({ cls: "music-diary-filter-hint music-diary-results-hint" });
+const filterHint = mainContainer.createDiv({ cls: "music-diary-filter-hint music-diary-results-hint" });
 
 function getScrobbles(value) {
   return typeof value === "number" && Number.isInteger(value) && value >= 1 ? value : null;
@@ -1375,7 +1461,7 @@ function applyListFilters() {
           : ageDays <= diaryPeriodDays(period, timeUnit.value)));
 
     const visible = matchesText && ratingPass && playsPass && timePass;
-    item.style.display = visible ? "flex" : "none";
+    item.style.display = visible ? (listContainer.classList.contains("is-grid") ? "block" : "flex") : "none";
     if (visible) shown++;
   });
 
@@ -1388,6 +1474,8 @@ searchInput.addEventListener("input", applyListFilters);
 // 21. ORDENAÇÃO INICIAL
 // ============================================================
 
+listModeButton.addEventListener("click",()=>{listContainer.classList.remove("is-grid");listModeButton.setAttribute("aria-pressed","true");gridModeButton.setAttribute("aria-pressed","false");applyListFilters();});
+gridModeButton.addEventListener("click",()=>{listContainer.classList.add("is-grid");listModeButton.setAttribute("aria-pressed","false");gridModeButton.setAttribute("aria-pressed","true");applyListFilters();});
 sortList("recent");
 applyListFilters();
 ```

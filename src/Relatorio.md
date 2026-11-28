@@ -1,6 +1,6 @@
 ```dataviewjs
 // ============================================================
-// RELATÓRIO MUSICAL V3.7.0 — INTERFACE UNIFICADA
+// RELATÓRIO MUSICAL V3.8.0 — INTERFACE UNIFICADA
 // Last.fm + Deezer + catálogo MediaDB
 //
 // BASE:
@@ -172,17 +172,18 @@ function trackKey(artist, track) {
   return artistKey(artist) + "::" + norm(track).replace(/\s*(feat\.?|ft\.?|featuring)\s+.*$/i, "");
 }
 
+function normalizeAlbumTitle(album, compactWhitespace = true) {
+  const title = norm(album)
+    .replace(/\b(deluxe|expanded|special|limited|anniversary|remastered|reissue|bonus|extended)\b/g, "")
+    .trim();
+
+  // albumKey compacta espaços; a chave alternativa do catálogo preserva
+  // exatamente o comportamento histórico após remover esses sufixos.
+  return compactWhitespace ? title.replace(/\s+/g, " ") : title;
+}
+
 function albumKey(artist, album) {
-  return (
-    artistKey(artist) +
-    "::" +
-    norm(album)
-      .replace(/\b(deluxe|expanded|special|limited|anniversary|remastered|reissue|bonus|extended)\b/g, "")
-      .replace(/\([^)]*\)/g, "")
-      .replace(/\[[^\]]*\]/g, "")
-      .replace(/\s+/g, " ")
-      .trim()
-  );
+  return `${artistKey(artist)}::${normalizeAlbumTitle(album)}`;
 }
 
 function sleep(ms) {
@@ -193,12 +194,11 @@ function pct(value) {
   return Math.round(Number(value || 0) * 100) + "%";
 }
 
-function formatDuration(seconds) {
-  seconds = Math.max(0, Math.round(seconds || 0));
-  const hours = Math.floor(seconds / 3600);
-  const minutes = Math.floor((seconds % 3600) / 60);
-  if (hours) return `${hours}h ${minutes}min`;
-  return `${minutes}min`;
+const ESTIMATED_SECONDS_PER_SCROBBLE = 180;
+
+function formatEstimatedMinutes(seconds) {
+  const minutes = Math.max(0, Math.round((Number(seconds) || 0) / 60));
+  return `${minutes} min`;
 }
 
 function sortedMap(map) {
@@ -409,6 +409,15 @@ function parseLocalDate(value) {
   const date = new Date(y,m-1,d);
   return date.getFullYear() === y && date.getMonth() === m-1 && date.getDate() === d ? date : null;
 }
+function formatLocalISODate(date) {
+  return `${date.getFullYear()}-${String(date.getMonth()+1).padStart(2,"0")}-${String(date.getDate()).padStart(2,"0")}`;
+}
+function defaultCustomDateRange(now = new Date()) {
+  return {
+    from: formatLocalISODate(new Date(now.getFullYear(),now.getMonth(),1)),
+    to: formatLocalISODate(now)
+  };
+}
 function periodBounds(period) {
   const now = new Date();
   const year = now.getFullYear(), month = now.getMonth();
@@ -556,10 +565,7 @@ function buildCatalog(library) {
     for (const artist of item.artists) {
       exact.add(albumKey(artist, item.album));
 
-      const key = norm(item.album)
-        .replace(/\b(deluxe|expanded|special|limited|anniversary|remastered|reissue|bonus|extended)\b/g, "")
-        .replace(/\([^)]*\)/g, "")
-        .trim();
+      const key = normalizeAlbumTitle(item.album, false);
 
       if (!albumArtists.has(key)) albumArtists.set(key, new Set());
 
@@ -573,10 +579,7 @@ function buildCatalog(library) {
 function catalogHas(catalog, artist, album) {
   if (catalog.exact.has(albumKey(artist, album))) return true;
 
-  const key = norm(album)
-    .replace(/\b(deluxe|expanded|special|limited|anniversary|remastered|reissue|bonus|extended)\b/g, "")
-    .replace(/\([^)]*\)/g, "")
-    .trim();
+  const key = normalizeAlbumTitle(album, false);
 
   const artists = catalog.albumArtists.get(key);
 
@@ -951,7 +954,7 @@ function evolution(scrobbles) {
 
 function listeningTime(scrobbles) {
   // Sem duração por faixa no user.getRecentTracks, estimativa explícita de 3 min/scrobble.
-  const seconds = scrobbles.length * 180;
+  const seconds = scrobbles.length * ESTIMATED_SECONDS_PER_SCROBBLE;
 
   return { estimated: seconds, known: 0 };
 }
@@ -961,202 +964,264 @@ function listeningTime(scrobbles) {
 // ============================================================
 
 const CSS = `
-.music-report { width: 100%; max-width: 1050px; margin: 0 auto; font-size: 14px; }
-.music-report * { box-sizing: border-box; }
-
-.music-report .hero { margin-bottom: 14px; display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
-.music-report .hero-main { min-width: 0; }
-.music-report h1 { margin: 0; font-size: 1.65em; font-weight: 800; }
-.music-report .subtitle { margin-top: 4px; color: var(--text-muted); font-size: .9em; }
-.music-report .export-button { flex: 0 0 auto; font-weight: 750; padding: 8px 13px; }
-
-.music-report .periods, .music-report .tabs { display: flex; flex-wrap: wrap; gap: 7px; margin: 14px 0; }
-
-.music-report button {
-  border: 1px solid var(--background-modifier-border);
-  background: var(--background-secondary);
-  color: var(--text-normal);
-  border-radius: 8px;
-  padding: 7px 11px;
-  cursor: pointer;
-  font-size: .82em;
-}
-.music-report button:hover { border-color: var(--interactive-accent); }
-.music-report button.active { background: var(--interactive-accent); color: var(--text-on-accent); border-color: var(--interactive-accent); }
-.music-report button:disabled { opacity: .6; cursor: default; }
-
-.music-report .panel { padding: 17px; margin-bottom: 12px; border-radius: 15px; background: var(--background-secondary); border: 1px solid var(--background-modifier-border); }
-.music-report .section-title { font-size: 1.1em; font-weight: 800; margin-bottom: 3px; }
-.music-report .section-subtitle { color: var(--text-muted); font-size: .78em; margin-bottom: 13px; }
-
-.music-report .stats { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; margin-bottom: 12px; }
-.music-report .stat { padding: 14px; border-radius: 12px; background: var(--background-secondary); border: 1px solid var(--background-modifier-border); }
-.music-report .stat-value { color: var(--text-accent); font-size: 1.35em; font-weight: 800; }
-.music-report .stat-label { color: var(--text-muted); font-size: .73em; margin-top: 3px; }
-
-.music-report .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); gap: 10px; }
-.music-report .card { overflow: hidden; border-radius: 13px; background: var(--background-secondary); border: 1px solid var(--background-modifier-border); transition: transform .12s ease, border-color .12s ease; }
-.music-report .card:hover { border-color: var(--background-modifier-border-hover); transform: translateY(-1px); }
-.music-report .cover { width: 100%; aspect-ratio: 1; object-fit: cover; display: block; }
-.music-report .card-body { padding: 10px; }
-.music-report .card-title { font-weight: 750; line-height: 1.2; }
-.music-report .card-subtitle { color: var(--text-muted); font-size: .78em; margin-top: 3px; }
-.music-report .card-meta { display: flex; gap: 5px; flex-wrap: wrap; margin-top: 8px; }
-.music-report .badge { padding: 3px 6px; border-radius: 5px; background: var(--background-primary); color: var(--text-muted); font-size: .68em; }
-
-.music-report .artist-list, .music-report .track-list { display: flex; flex-direction: column; gap: 7px; }
-.music-report .row { display: flex; align-items: center; gap: 11px; padding: 8px; border-radius: 10px; background: var(--background-primary); border: 1px solid var(--background-modifier-border); }
-.music-report .row-cover { width: 68px; height: 68px; flex: 0 0 68px; object-fit: cover; border-radius: 9px; display: block; }
-.music-report .artist-cover { width: 68px; height: 68px; flex: 0 0 68px; object-fit: cover; border-radius: 50%; display: block; background: var(--background-primary); }
-.music-report .row-info { min-width: 0; flex: 1; }
-.music-report .row-title { font-weight: 750; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.music-report .row-subtitle { color: var(--text-muted); font-size: .77em; margin-top: 2px; }
-.music-report .row-count { color: var(--text-accent); font-weight: 800; font-size: .85em; }
-
-.music-report .bars { display: flex; flex-direction: column; gap: 9px; }
-.music-report .bar-row { display: grid; grid-template-columns: 125px 1fr 40px; align-items: center; gap: 8px; }
-.music-report .bar-name { font-size: .78em; }
-.music-report .bar-bg { height: 8px; overflow: hidden; border-radius: 5px; background: var(--background-primary); }
-.music-report .bar-fill { height: 100%; border-radius: 5px; background: var(--interactive-accent); }
-.music-report .bar-value { text-align: right; color: var(--text-muted); font-size: .72em; }
-
-.music-report .loading { padding: 30px; text-align: center; color: var(--text-muted); }
-.music-report .empty { padding: 25px; text-align: center; color: var(--text-muted); }
-
-/* TOPSTER */
-.music-report .tp-controls { display: flex; flex-direction: column; gap: 9px; margin-bottom: 12px; }
-.music-report .tp-row { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
-.music-report .tp-label { flex: 0 0 74px; color: var(--text-muted); font-size: .76em; font-weight: 700; }
-.music-report .tp-choices { display: flex; flex-wrap: wrap; gap: 6px; min-width: 0; }
-.music-report .tp-status { color: var(--text-muted); font-size: .78em; min-height: 1.4em; margin-bottom: 8px; }
-.music-report .tp-preview { min-height: 80px; margin-bottom: 12px; }
-.music-report .tp-preview canvas { width: 100%; height: auto; display: block; border-radius: 12px; border: 1px solid var(--background-modifier-border); }
-
-@media (max-width: 700px) {
-  .music-report .hero { align-items: stretch; flex-direction: column; }
-  .music-report .export-button { width: 100%; }
-  .music-report .stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .music-report .grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .music-report .tp-label { flex-basis: 100%; }
-}
-
-@media (max-width: 430px) {
-  .music-report .grid { grid-template-columns: 1fr; }
-  .music-report .bar-row { grid-template-columns: 95px 1fr 35px; }
-  .music-report .row-cover, .music-report .artist-cover { width: 58px; height: 58px; flex-basis: 58px; }
-}
-
-/* V3.5 — identidade Note to Note / Central V1.7 */
-.music-report { --nr-bg:#191d23;--nr-panel:#22272e;--nr-border:#39424d;--nr-accent:#8ca9c7;--nr-muted:#a6b0bd; max-width:800px!important; background:var(--nr-bg); color:#e5e7eb; border:1px solid var(--nr-border); border-radius:11px; padding:24px 26px; font-family:var(--font-interface); }
-.music-report .hero {padding-bottom:17px; border-bottom:1px solid var(--nr-border); margin-bottom:12px;}
-.music-report h1 {font-size:21px;letter-spacing:-.02em;}
-.music-report .hero-main:before {content:"NOTE TO NOTE / RELATÓRIO";display:block;font-size:10px;font-weight:800;letter-spacing:2px;color:var(--nr-accent);margin-bottom:8px;}
-.music-report .subtitle,.music-report .section-subtitle,.music-report .stat-label,.music-report .tp-label,.music-report .tp-status {color:var(--nr-muted)!important;}
-.music-report .panel,.music-report .stat,.music-report .card {background:var(--nr-panel)!important;border:1px solid var(--nr-border)!important;border-radius:7px!important;}
-.music-report .panel {padding:15px!important;}
-.music-report button {background:var(--nr-bg)!important;border:1px solid var(--nr-border)!important;border-radius:5px!important;color:var(--nr-muted)!important;}
-.music-report button.active,.music-report .export-button {background:var(--nr-accent)!important;border-color:var(--nr-accent)!important;color:var(--nr-bg)!important;}
-.music-report .periods,.music-report .tabs {gap:5px;margin:10px 0;min-width:0;}
-.music-report .periods button,.music-report .tabs button {padding:7px 9px;font-size:11px;}
-.music-report .stat-value {color:var(--nr-accent)!important;}
-.music-report .tp-preview canvas {border-radius:6px!important;border:1px solid var(--nr-border)!important;}
-.music-report .tp-choices {gap:5px;}
-@media(max-width:600px){.music-report{padding:14px 12px!important}.music-report .hero{gap:9px}.music-report .periods button,.music-report .tabs button{font-size:10px;padding:7px 8px}}
-
-
-/* V3.6 — controles unificados, consistentes com a Central V1.7 */
-.music-report {--nr-bg:#191d23;--nr-panel:#22272e;--nr-border:#39424d;--nr-accent:#8ca9c7;--nr-muted:#a6b0bd;}
-.music-report .hero-actions button,.music-report .periods button,.music-report .tabs button,.music-report .tp-choices button,.music-report .tp-actions button,.music-report .nr-custom-range button {
-  appearance:none;min-height:32px;padding:7px 11px!important;border:1px solid var(--nr-border)!important;
-  border-radius:6px!important;background:var(--nr-panel)!important;color:#c7d1dc!important;
-  font-family:inherit;font-size:11.5px!important;font-weight:600!important;line-height:1.35;
-  letter-spacing:0;box-shadow:none!important;transition:background .15s,border-color .15s,color .15s;
-}
-.music-report .hero-actions button:hover,.music-report .periods button:hover,.music-report .tabs button:hover,.music-report .tp-choices button:hover,.music-report .tp-actions button:hover {background:#2a313b!important;border-color:#60768d!important;color:#edf3f8!important;}
-.music-report .periods button.active,.music-report .tabs button.active,.music-report .tp-choices button.active,.music-report .nr-apply {background:var(--nr-accent)!important;color:#191d23!important;border-color:var(--nr-accent)!important;}
-.music-report .hero-actions .export-button {background:var(--nr-accent)!important;color:#191d23!important;border-color:var(--nr-accent)!important;}
-.music-report .hero-actions {gap:6px;justify-content:flex-end;}
-.music-report .periods {margin:12px 0 7px!important;gap:6px!important;}
-.music-report .tabs {margin:8px 0 15px!important;gap:6px!important;}
-.music-report .nr-custom-range {display:flex;gap:7px;align-items:center;flex-wrap:wrap;margin:7px 0 11px;}
-.music-report .nr-custom-range input {min-width:0;max-width:170px;flex:1 1 130px;padding:6px 9px;background:var(--nr-panel);color:#e5e7eb;border:1px solid var(--nr-border);border-radius:6px;font-size:12px;color-scheme:dark;}
-.music-report .bar-row {grid-template-columns:minmax(95px,145px) minmax(0,1fr) 52px;}
-@media(max-width:600px){.music-report .hero-actions{justify-content:flex-start}.music-report .hero-actions button{flex:1 1 125px}.music-report .periods button,.music-report .tabs button{font-size:11px!important;padding:7px 9px!important}.music-report .bar-row{grid-template-columns:95px minmax(0,1fr) 48px}}
-
-.music-report .nr-album-details,.music-report .nr-missing{margin-top:9px;color:var(--nr-muted);font-size:11px;line-height:1.7;}
-.music-report .nr-album-details summary,.music-report .nr-missing summary{cursor:pointer;color:var(--nr-accent);}
-/* Janela de exportação: inserida no body, independente do layout da nota. */
-.nr-export-overlay { position:fixed; inset:0; z-index:99999; display:flex; align-items:center; justify-content:center; padding:18px; background:rgba(7,10,14,.84); backdrop-filter:blur(6px); overflow-y:auto; }
-.nr-export-dialog { width:min(100%,460px); background:#22272e; color:#e7ecf2; border:1px solid #455160; border-radius:12px; padding:23px; box-shadow:0 18px 65px rgba(0,0,0,.42); font-family:var(--font-interface); }
-.nr-export-eyebrow { font-size:10px; letter-spacing:1.7px; font-weight:800; color:#8ca9c7; margin-bottom:12px; }
-.nr-export-dialog h2 { margin:0; font-size:21px; font-weight:800; letter-spacing:-.025em; }
-.nr-export-dialog p { margin:9px 0 20px; font-size:13px; color:#abb8c6; line-height:1.5; }
-.nr-export-actions { display:grid; grid-template-columns:1fr 1fr; gap:9px; }
-.nr-export-actions button { min-width:0; min-height:44px; padding:10px; font-size:12px; font-weight:750; border-radius:7px; cursor:pointer; white-space:normal; }
-.nr-export-primary { background:#8ca9c7!important; color:#191d23!important; border:1px solid #8ca9c7!important; }
-.nr-export-secondary { background:#191d23!important; color:#dbe4ef!important; border:1px solid #455160!important; }
-.nr-export-actions button:disabled { opacity:.55; }
-.nr-export-status { min-height:38px; margin-top:15px; padding:11px 12px; background:#191d23; border:1px solid #39424d; border-radius:6px; font-size:12px; color:#b5c2cf; line-height:1.45; overflow-wrap:anywhere; }
-.nr-export-footer { display:flex; align-items:center; justify-content:space-between; gap:12px; margin-top:15px; padding-top:13px; border-top:1px solid #39424d; }
-.nr-export-footer span { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; color:#8795a5; font-size:11px; }
-.nr-export-footer button { flex-shrink:0; background:transparent; border:1px solid #455160; color:#c9d4e0; border-radius:6px; padding:7px 12px; cursor:pointer; }
-.music-report .nr-export-copy { background:var(--nr-panel)!important; color:#dce6f0!important; border-color:var(--nr-border)!important; }
-.music-report .nr-export-copy:hover { border-color:var(--nr-accent)!important; }
-.music-report .tp-actions,.music-report .hero-actions { display:flex; align-items:center; flex-wrap:wrap; gap:7px; }
-@media(max-width:460px) { .nr-export-dialog { padding:18px; } .nr-export-actions { grid-template-columns:1fr; } .music-report .hero-actions { width:100%; } .music-report .hero-actions button { flex:1 1 auto; } }
-
 /* NTN VISUAL — START */
-.music-report.ntn-visual-beta {
- --ntn-ui-bg:#191d23; --ntn-ui-surface:#22272e; --ntn-ui-raised:#292f38;
- --ntn-ui-border:#3b4652; --ntn-ui-text:#e9edf0; --ntn-ui-muted:#a6b2bf;
- --ntn-ui-accent:#9bb6ce; --ntn-ui-selected:#2c3b4a;
- --ntn-ui-success:#8fc5ad; --ntn-ui-warning:#d9bb82; --ntn-ui-error:#e3a0a0;
- --ntn-ui-radius:8px; --ntn-ui-control:38px;
- --ntn-ui-space-1:4px; --ntn-ui-space-2:8px; --ntn-ui-space-3:12px; --ntn-ui-space-4:16px; --ntn-ui-space-5:24px;
- --nt-bg:var(--ntn-ui-bg); --nt-surface:var(--ntn-ui-surface); --nt-surface-2:var(--ntn-ui-raised);
- --nt-line:var(--ntn-ui-border); --nt-ink:var(--ntn-ui-text); --nt-muted:var(--ntn-ui-muted);
- --nt-accent:var(--ntn-ui-accent); --nt-accent-bg:var(--ntn-ui-selected);
- --ntn-bg:var(--ntn-ui-bg); --ntn-panel:var(--ntn-ui-surface); --ntn-raised:var(--ntn-ui-raised);
- --ntn-border:var(--ntn-ui-border); --ntn-accent:var(--ntn-ui-accent); --ntn-ink:var(--ntn-ui-text); --ntn-muted:var(--ntn-ui-muted);
- --nr-bg:var(--ntn-ui-bg); --nr-panel:var(--ntn-ui-surface); --nr-border:var(--ntn-ui-border); --nr-accent:var(--ntn-ui-accent); --nr-muted:var(--ntn-ui-muted);
- width:100%; max-width:1100px!important; min-width:0; margin:0 auto;
- color:var(--ntn-ui-text); font-family:var(--font-interface),system-ui,sans-serif;
- font-size:14px; line-height:1.55; color-scheme:dark;
+/* Tokens e aliases locais */
+.music-report.ntn-visual {
+  --ntn-ui-bg:#191d23;
+  --ntn-ui-surface:#22272e;
+  --ntn-ui-raised:#292f38;
+  --ntn-ui-border:#3b4652;
+  --ntn-ui-text:#e9edf0;
+  --ntn-ui-muted:#a6b2bf;
+  --ntn-ui-accent:#9bb6ce;
+  --ntn-ui-selected:#2c3b4a;
+  --ntn-ui-success:#8fc5ad;
+  --ntn-ui-warning:#d9bb82;
+  --ntn-ui-error:#e3a0a0;
+  --ntn-ui-radius:8px;
+  --ntn-ui-control:38px;
+  --ntn-ui-space-1:4px;
+  --ntn-ui-space-2:8px;
+  --ntn-ui-space-3:12px;
+  --ntn-ui-space-4:16px;
+  --ntn-ui-space-5:24px;
+  --nt-bg:var(--ntn-ui-bg);
+  --nt-surface:var(--ntn-ui-surface);
+  --nt-surface-2:var(--ntn-ui-raised);
+  --nt-line:var(--ntn-ui-border);
+  --nt-ink:var(--ntn-ui-text);
+  --nt-muted:var(--ntn-ui-muted);
+  --nt-accent:var(--ntn-ui-accent);
+  --nt-accent-bg:var(--ntn-ui-selected);
+  --ntn-bg:var(--ntn-ui-bg);
+  --ntn-panel:var(--ntn-ui-surface);
+  --ntn-raised:var(--ntn-ui-raised);
+  --ntn-border:var(--ntn-ui-border);
+  --ntn-accent:var(--ntn-ui-accent);
+  --ntn-ink:var(--ntn-ui-text);
+  --ntn-muted:var(--ntn-ui-muted);
+  --nr-bg:var(--ntn-ui-bg);
+  --nr-panel:var(--ntn-ui-surface);
+  --nr-border:var(--ntn-ui-border);
+  --nr-accent:var(--ntn-ui-accent);
+  --nr-muted:var(--ntn-ui-muted);
+
+  box-sizing:border-box;
+  width:100%;
+  max-width:1100px!important;
+  min-width:0;
+  margin:0 auto;
+  padding:24px!important;
+  border:1px solid var(--ntn-ui-border);
+  border-radius:10px;
+  background:var(--ntn-ui-bg)!important;
+  color:var(--ntn-ui-text)!important;
+  font-family:var(--font-interface),system-ui,sans-serif;
+  font-size:14px;
+  line-height:1.55;
+  color-scheme:dark;
 }
-.music-report.ntn-visual-beta, .music-report.ntn-visual-beta * {box-sizing:border-box;}
-.music-report.ntn-visual-beta > * {min-width:0;}
-.music-report.ntn-visual-beta button {min-height:var(--ntn-ui-control)!important; max-width:100%; height:auto; white-space:normal!important; overflow-wrap:anywhere;
- font-family:inherit; font-size:12px!important; font-weight:600; line-height:1.35; padding:8px 12px!important;
- border-radius:6px!important; border:1px solid var(--ntn-ui-border)!important;
- background:var(--ntn-ui-surface)!important; color:var(--ntn-ui-text)!important; box-shadow:none!important;
- touch-action:manipulation;}
-.music-report.ntn-visual-beta button:hover:not(:disabled) {border-color:var(--ntn-ui-accent)!important;}
-.music-report.ntn-visual-beta .export-button,.music-report.ntn-visual-beta .nr-apply, .music-report.ntn-visual-beta button.active, .music-report.ntn-visual-beta button.is-active {background:var(--ntn-ui-selected)!important; border-color:var(--ntn-ui-accent)!important; color:var(--ntn-ui-text)!important;}
-.music-report.ntn-visual-beta button:disabled {opacity:.5; cursor:default;}
-.music-report.ntn-visual-beta :is(button,input,select,textarea,a,summary):focus-visible {outline:2px solid var(--ntn-ui-accent); outline-offset:3px;}
-.music-report.ntn-visual-beta :is(input:not([type=checkbox]):not([type=radio]):not([type=range]),select,textarea) {
- min-height:var(--ntn-ui-control); min-width:0; max-width:100%; padding:8px 10px; border-radius:6px!important;
- background:var(--ntn-ui-bg)!important; color:var(--ntn-ui-text)!important; border:1px solid var(--ntn-ui-border)!important; font-family:inherit; font-size:12px;}
-.music-report.ntn-visual-beta :is(input[type=checkbox],input[type=radio],input[type=range]) {accent-color:var(--ntn-ui-accent);}
-.music-report.ntn-visual-beta .panel,.music-report.ntn-visual-beta .stat,.music-report.ntn-visual-beta .card {border-radius:var(--ntn-ui-radius)!important; border-color:var(--ntn-ui-border)!important;}
-.music-report.ntn-visual-beta h1 {font-size:clamp(25px,3.5vw,34px); line-height:1.18; letter-spacing:-.035em; font-weight:750; overflow-wrap:anywhere;}
-.music-report.ntn-visual-beta :is(h2,h3) {line-height:1.3; overflow-wrap:anywhere;}
-.music-report.ntn-visual-beta :is(summary,label) {overflow-wrap:anywhere;}
-.music-report.ntn-visual-beta summary {min-height:32px; cursor:pointer;}
-.music-report.ntn-visual-beta :is(table,pre) {max-width:100%;}
-.music-report.ntn-visual-beta pre {white-space:pre-wrap; overflow-wrap:anywhere;}
-.music-report.ntn-visual-beta :is(.stat-value,.mm-stat-value,.music-diary-stat-value) {font-variant-numeric:tabular-nums;}
+
+/* Estrutura geral e tipografia */
+.music-report.ntn-visual *,
+.music-report.ntn-visual *::before,
+.music-report.ntn-visual *::after { box-sizing:border-box; }
+.music-report.ntn-visual > * { min-width:0; }
+.music-report.ntn-visual .hero { display:flex; align-items:flex-start; justify-content:space-between; gap:12px; margin-bottom:12px; padding-bottom:17px; border-bottom:1px solid var(--ntn-ui-border); }
+.music-report.ntn-visual .hero-main { min-width:0; }
+.music-report.ntn-visual .hero-main::before { content:"NOTE TO NOTE / RELATÓRIO"; display:block; margin-bottom:8px; color:var(--ntn-ui-accent); font-size:10px; font-weight:800; letter-spacing:2px; }
+.music-report.ntn-visual h1 { margin:0; font-size:clamp(25px,3.5vw,34px); font-weight:750; line-height:1.18; letter-spacing:-.035em; overflow-wrap:anywhere; }
+.music-report.ntn-visual :is(h2,h3) { line-height:1.3; overflow-wrap:anywhere; }
+.music-report.ntn-visual :is(summary,label) { overflow-wrap:anywhere; }
+.music-report.ntn-visual summary { min-height:32px; cursor:pointer; }
+.music-report.ntn-visual .subtitle,
+.music-report.ntn-visual .section-subtitle,
+.music-report.ntn-visual .stat-label,
+.music-report.ntn-visual .tp-label,
+.music-report.ntn-visual .tp-status { color:var(--ntn-ui-muted)!important; }
+.music-report.ntn-visual .subtitle { margin-top:4px; font-size:.9em; }
+.music-report.ntn-visual .section-title { margin-bottom:3px; font-size:17px; font-weight:800; }
+.music-report.ntn-visual .section-subtitle { margin-bottom:13px; font-size:.78em; }
+
+/* Painéis, métricas, listas e gráficos */
+.music-report.ntn-visual .panel,
+.music-report.ntn-visual .stat,
+.music-report.ntn-visual .card { border:1px solid var(--ntn-ui-border)!important; border-radius:var(--ntn-ui-radius)!important; background:var(--ntn-ui-surface)!important; }
+.music-report.ntn-visual .panel { margin-bottom:12px; padding:20px!important; }
+.music-report.ntn-visual .stats { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:8px; margin-bottom:12px; }
+.music-report.ntn-visual .stat { padding:14px; }
+.music-report.ntn-visual .stat-value { color:var(--ntn-ui-accent); font-size:1.35em; font-weight:800; font-variant-numeric:tabular-nums; }
+.music-report.ntn-visual .stat-label { margin-top:3px; font-size:.73em; }
+.music-report.ntn-visual .grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(180px,1fr)); gap:10px; }
+.music-report.ntn-visual .card { overflow:hidden; transition:transform .12s ease,border-color .12s ease; }
+.music-report.ntn-visual .card:hover { border-color:var(--ntn-ui-accent)!important; transform:translateY(-1px); }
+.music-report.ntn-visual .cover { display:block; width:100%; aspect-ratio:1; object-fit:cover; }
+.music-report.ntn-visual .card-body { padding:10px; }
+.music-report.ntn-visual .card-title { font-weight:750; line-height:1.2; }
+.music-report.ntn-visual .card-subtitle { margin-top:3px; color:var(--ntn-ui-muted); font-size:.78em; }
+.music-report.ntn-visual .card-meta { display:flex; flex-wrap:wrap; gap:5px; margin-top:8px; }
+.music-report.ntn-visual .badge { padding:3px 6px; border-radius:5px; background:var(--ntn-ui-bg); color:var(--ntn-ui-muted); font-size:.68em; }
+.music-report.ntn-visual .artist-list,
+.music-report.ntn-visual .track-list { display:flex; flex-direction:column; gap:7px; }
+.music-report.ntn-visual .row { display:flex; align-items:center; gap:11px; padding:8px; border:1px solid var(--ntn-ui-border); border-radius:10px; background:var(--ntn-ui-bg); }
+.music-report.ntn-visual .row-cover { display:block; width:68px; height:68px; flex:0 0 68px; border-radius:9px; object-fit:cover; }
+.music-report.ntn-visual .artist-cover { display:block; width:68px; height:68px; flex:0 0 68px; border-radius:50%; background:var(--ntn-ui-bg); object-fit:cover; }
+.music-report.ntn-visual .row-info { min-width:0; flex:1; }
+.music-report.ntn-visual .row-title { overflow:hidden; font-weight:750; text-overflow:ellipsis; white-space:nowrap; }
+.music-report.ntn-visual .row-subtitle { margin-top:2px; color:var(--ntn-ui-muted); font-size:.77em; }
+.music-report.ntn-visual .row-count { color:var(--ntn-ui-accent); font-size:.85em; font-weight:800; }
+.music-report.ntn-visual .bars { display:flex; flex-direction:column; gap:9px; }
+.music-report.ntn-visual .bar-row { display:grid; grid-template-columns:minmax(95px,145px) minmax(0,1fr) 52px; align-items:center; gap:8px; }
+.music-report.ntn-visual .bar-name { font-size:.78em; }
+.music-report.ntn-visual .bar-bg { height:8px; overflow:hidden; border-radius:5px; background:var(--ntn-ui-bg); }
+.music-report.ntn-visual .bar-fill { height:100%; border-radius:5px; background:var(--ntn-ui-accent); }
+.music-report.ntn-visual .bar-value { color:var(--ntn-ui-muted); font-size:.72em; text-align:right; }
+.music-report.ntn-visual .loading { padding:30px; color:var(--ntn-ui-muted); text-align:center; }
+.music-report.ntn-visual .empty { padding:25px; color:var(--ntn-ui-muted); text-align:center; }
+
+/* Controles e estados */
+.music-report.ntn-visual .periods,
+.music-report.ntn-visual .tabs { display:flex; min-width:0; flex-wrap:wrap; gap:8px; }
+.music-report.ntn-visual .periods { margin:12px 0 7px; }
+.music-report.ntn-visual .tabs { margin:8px 0 15px; }
+.music-report.ntn-visual .export-button { flex:0 0 auto; font-weight:750; }
+.music-report.ntn-visual .hero-actions,
+.music-report.ntn-visual .tp-actions { display:flex; align-items:center; flex-wrap:wrap; gap:7px; }
+.music-report.ntn-visual .hero-actions { justify-content:flex-end; gap:6px; }
+.music-report.ntn-visual button {
+  appearance:none;
+  min-height:var(--ntn-ui-control)!important;
+  max-width:100%;
+  height:auto;
+  padding:8px 12px!important;
+  border:1px solid var(--ntn-ui-border)!important;
+  border-radius:6px!important;
+  background:var(--ntn-ui-surface)!important;
+  color:var(--ntn-ui-text)!important;
+  box-shadow:none!important;
+  font-family:inherit;
+  font-size:12px!important;
+  font-weight:600;
+  line-height:1.35;
+  letter-spacing:0;
+  white-space:normal!important;
+  overflow-wrap:anywhere;
+  touch-action:manipulation;
+  cursor:pointer;
+  transition:background .15s,border-color .15s,color .15s;
+}
+.music-report.ntn-visual button:hover:not(:disabled) { border-color:var(--ntn-ui-accent)!important; }
+.music-report.ntn-visual :is(.hero-actions,.periods,.tabs,.tp-choices,.tp-actions) button:hover:not(:disabled):not(.active):not(.is-active):not(.export-button):not(.nr-apply) { background:#2a313b!important; color:#edf3f8!important; }
+.music-report.ntn-visual :is(.export-button,.nr-apply,button.active,button.is-active) { border-color:var(--ntn-ui-accent)!important; background:var(--ntn-ui-selected)!important; color:var(--ntn-ui-text)!important; }
+.music-report.ntn-visual button:disabled { opacity:.5; cursor:default; }
+.music-report.ntn-visual :is(button,input,select,textarea,a,summary):focus-visible { outline:2px solid var(--ntn-ui-accent); outline-offset:3px; }
+.music-report.ntn-visual :is(input:not([type=checkbox]):not([type=radio]):not([type=range]),select,textarea) {
+  min-width:0;
+  max-width:100%;
+  min-height:var(--ntn-ui-control);
+  padding:8px 10px;
+  border:1px solid var(--ntn-ui-border)!important;
+  border-radius:6px!important;
+  background:var(--ntn-ui-bg)!important;
+  color:var(--ntn-ui-text)!important;
+  font-family:inherit;
+  font-size:12px;
+}
+.music-report.ntn-visual :is(input[type=checkbox],input[type=radio],input[type=range]) { accent-color:var(--ntn-ui-accent); }
+.music-report.ntn-visual .nr-custom-range { display:flex; align-items:center; flex-wrap:wrap; gap:7px; margin:7px 0 11px; }
+.music-report.ntn-visual .nr-custom-range input[type="date"] { flex:1 1 130px; color-scheme:dark; }
+.music-report.ntn-visual .nr-date-field { display:flex; min-width:0; flex:1 1 250px; align-items:center; gap:6px; }
+.music-report.ntn-visual .nr-date-field input[type="date"] { min-width:0; flex:1 1 130px; }
+.music-report.ntn-visual .nr-custom-range input[type="date"].nr-custom-date-desktop {
+  max-width:100%;
+  padding:8px 10px;
+  direction:ltr;
+  text-align:left;
+}
+.music-report.ntn-visual .nr-custom-range input[type="date"].nr-custom-date-desktop::-webkit-calendar-picker-indicator {
+  opacity:0;
+}
+.music-report.ntn-visual .nr-date-picker {
+  display:grid;
+  width:38px;
+  min-width:38px;
+  min-height:38px!important;
+  flex:0 0 38px;
+  place-items:center;
+  padding:6px!important;
+  font-size:16px!important;
+  line-height:1;
+  white-space:nowrap!important;
+}
+.music-report.ntn-visual .nr-album-details,
+.music-report.ntn-visual .nr-missing { margin-top:9px; color:var(--ntn-ui-muted); font-size:11px; line-height:1.7; }
+.music-report.ntn-visual .nr-album-details summary,
+.music-report.ntn-visual .nr-missing summary { color:var(--ntn-ui-accent); cursor:pointer; }
+.music-report.ntn-visual :is(table,pre) { max-width:100%; }
+.music-report.ntn-visual pre { overflow-wrap:anywhere; white-space:pre-wrap; }
+
+/* Topster */
+.music-report.ntn-visual .tp-controls { display:flex; flex-direction:column; gap:9px; margin-bottom:12px; }
+.music-report.ntn-visual .tp-row { display:flex; align-items:center; flex-wrap:wrap; gap:8px; }
+.music-report.ntn-visual .tp-label { flex:0 0 74px; font-size:.76em; font-weight:700; }
+.music-report.ntn-visual .tp-choices { display:flex; min-width:0; flex-wrap:wrap; gap:6px; }
+.music-report.ntn-visual .tp-status { min-height:1.4em; margin-bottom:8px; font-size:.78em; }
+.music-report.ntn-visual .tp-preview { max-width:100%; min-height:80px; margin-bottom:12px; overflow:auto; }
+.music-report.ntn-visual .tp-preview canvas { display:block; width:100%; height:auto; border:1px solid var(--ntn-ui-border); border-radius:6px; }
+
+/* Janela de exportação, anexada ao body pelo próprio módulo */
+.nr-export-overlay { position:fixed; inset:0; z-index:99999; display:flex; align-items:center; justify-content:center; overflow-y:auto; padding:18px; background:rgba(7,10,14,.84); backdrop-filter:blur(6px); }
+.nr-export-dialog { width:min(100%,460px); padding:23px; border:1px solid #455160; border-radius:12px; background:#22272e; color:#e7ecf2; box-shadow:0 18px 65px rgba(0,0,0,.42); font-family:var(--font-interface); }
+.nr-export-eyebrow { margin-bottom:12px; color:#8ca9c7; font-size:10px; font-weight:800; letter-spacing:1.7px; }
+.nr-export-dialog h2 { margin:0; font-size:21px; font-weight:800; letter-spacing:-.025em; }
+.nr-export-dialog p { margin:9px 0 20px; color:#abb8c6; font-size:13px; line-height:1.5; }
+.nr-export-actions { display:grid; grid-template-columns:1fr 1fr; gap:9px; }
+.nr-export-actions button { min-width:0; min-height:44px; padding:10px; border-radius:7px; font-size:12px; font-weight:750; white-space:normal; }
+.nr-export-primary { border:1px solid #8ca9c7!important; background:#8ca9c7!important; color:#191d23!important; }
+.nr-export-secondary { border:1px solid #455160!important; background:#191d23!important; color:#dbe4ef!important; }
+.nr-export-actions button:disabled { opacity:.55; }
+.nr-export-status { min-height:38px; margin-top:15px; padding:11px 12px; border:1px solid #39424d; border-radius:6px; background:#191d23; color:#b5c2cf; font-size:12px; line-height:1.45; overflow-wrap:anywhere; }
+.nr-export-footer { display:flex; align-items:center; justify-content:space-between; gap:12px; margin-top:15px; padding-top:13px; border-top:1px solid #39424d; }
+.nr-export-footer span { min-width:0; overflow:hidden; color:#8795a5; font-size:11px; text-overflow:ellipsis; white-space:nowrap; }
+.nr-export-footer button { flex-shrink:0; padding:7px 12px; border:1px solid #455160; border-radius:6px; background:transparent; color:#c9d4e0; cursor:pointer; }
+.music-report.ntn-visual .nr-export-copy { border-color:var(--ntn-ui-border)!important; background:var(--ntn-ui-surface)!important; color:#dce6f0!important; }
+.music-report.ntn-visual .nr-export-copy:hover { border-color:var(--ntn-ui-accent)!important; }
+
+/* Responsividade e movimento reduzido */
+@media (max-width:700px) {
+  .music-report.ntn-visual .hero { align-items:stretch; flex-direction:column; }
+  .music-report.ntn-visual .export-button { width:100%; }
+  .music-report.ntn-visual .stats { grid-template-columns:repeat(2,minmax(0,1fr)); }
+  .music-report.ntn-visual .grid { grid-template-columns:repeat(2,minmax(0,1fr)); }
+  .music-report.ntn-visual .tp-label { flex-basis:100%; }
+}
 @media (max-width:650px) {
- .music-report.ntn-visual-beta {padding:16px 12px 24px!important;}
- .music-report.ntn-visual-beta button {min-height:44px!important;}
- .music-report.ntn-visual-beta :is(input:not([type=checkbox]):not([type=radio]):not([type=range]),select) {min-height:42px;}
+  .music-report.ntn-visual { padding:16px 12px 24px!important; }
+  .music-report.ntn-visual button { min-height:44px!important; }
+  .music-report.ntn-visual :is(input:not([type=checkbox]):not([type=radio]):not([type=range]),select) { min-height:42px; }
+}
+@media (max-width:600px) {
+  .music-report.ntn-visual .hero { gap:9px; }
+  .music-report.ntn-visual .hero-actions { justify-content:flex-start; }
+  .music-report.ntn-visual .hero-actions button { flex:1 1 125px; }
+  .music-report.ntn-visual .bar-row { grid-template-columns:95px minmax(0,1fr) 48px; }
+}
+@media (max-width:460px) {
+  .nr-export-dialog { padding:18px; }
+  .nr-export-actions { grid-template-columns:1fr; }
+  .music-report.ntn-visual .hero-actions { width:100%; }
+  .music-report.ntn-visual .hero-actions button { flex:1 1 auto; }
+}
+@media (max-width:430px) {
+  .music-report.ntn-visual .grid { grid-template-columns:1fr; }
+  .music-report.ntn-visual .row-cover,
+  .music-report.ntn-visual .artist-cover { width:58px; height:58px; flex-basis:58px; }
 }
 @media (prefers-reduced-motion:reduce) {
- .music-report.ntn-visual-beta *, .music-report.ntn-visual-beta *::before, .music-report.ntn-visual-beta *::after {animation-duration:.01ms!important; animation-iteration-count:1!important; transition-duration:.01ms!important; scroll-behavior:auto!important;}
+  .music-report.ntn-visual *,
+  .music-report.ntn-visual *::before,
+  .music-report.ntn-visual *::after { animation-duration:.01ms!important; animation-iteration-count:1!important; transition-duration:.01ms!important; scroll-behavior:auto!important; }
 }
-.music-report.ntn-visual-beta {background:var(--ntn-ui-bg)!important;color:var(--ntn-ui-text)!important;padding:24px!important;border:1px solid var(--ntn-ui-border);border-radius:10px}.music-report.ntn-visual-beta .panel {padding:20px}.music-report.ntn-visual-beta .stat {border-radius:8px}.music-report.ntn-visual-beta .stat-value {color:var(--ntn-ui-accent)}.music-report.ntn-visual-beta .subtitle,.music-report.ntn-visual-beta .section-subtitle,.music-report.ntn-visual-beta .stat-label {color:var(--ntn-ui-muted)}.music-report.ntn-visual-beta .section-title {font-size:17px}.music-report.ntn-visual-beta .tabs,.music-report.ntn-visual-beta .periods {gap:8px}.music-report.ntn-visual-beta .tp-preview {max-width:100%;overflow:auto}
-@media(max-width:650px) { .music-report.ntn-visual-beta :is(.mc-grid,.mm-diagnostics) {grid-template-columns:repeat(2,minmax(0,1fr));} .music-report.ntn-visual-beta .mc-shell {padding:16px 12px;} }
-@media(max-width:420px) { .music-report.ntn-visual-beta :is(.mc-grid,.mm-diagnostics) {grid-template-columns:1fr;} }
 /* NTN VISUAL — END */
 `;
 
@@ -1225,7 +1290,7 @@ function renderOverview(root, data) {
     ["Artista mais ouvido", data.artists[0]?.[0] || "—"],
     ["Faixa mais ouvida", data.tracks[0] ? `${data.tracks[0].artist} — ${data.tracks[0].name}` : "—"],
     ["Álbum mais ouvido", data.albums[0] ? `${data.albums[0].artist} — ${data.albums[0].album}` : "—"],
-    ["Tempo estimado", formatDuration(data.listening.estimated)]
+    ["Tempo estimado", formatEstimatedMinutes(data.listening.estimated)]
   ];
 
   for (const [label, value] of items) {
@@ -1451,7 +1516,7 @@ function renderInsights(root, data) {
     ["Dia com mais escutas",maxDay ? `${dayNames[days.indexOf(maxDay)]} · ${maxDay}` : "—"],
     ["Horário de maior atividade",maxHour ? `${String(hours.indexOf(maxHour)).padStart(2,"0")}:00 · ${maxHour}` : "—"],
     ["Faixa mais recorrente",data.tracks[0] ? `${data.tracks[0].name} · ${data.tracks[0].count} plays` : "—"],
-    ["Tempo estimado",formatDuration(data.listening.estimated)]
+    ["Tempo estimado",formatEstimatedMinutes(data.listening.estimated)]
   ];
   for(const [label,value] of items){const row=list.createDiv({cls:"row"});row.createDiv({cls:"row-info",text:label});row.createDiv({cls:"row-count",text:String(value)});}
   box.createDiv({cls:"section-subtitle",text:"Diversidade = faixas distintas ÷ scrobbles. Os horários seguem o fuso local do dispositivo."});
@@ -1952,11 +2017,12 @@ function canvasToBlob(canvas) {
 
 // V3.5.1 estável — mantém os dois métodos que funcionaram no Android.
 // A cópia também pode ser usada no computador sem modificar o download.
-async function copyExportImage(blob) {
+async function copyExportImage(blobOrPromise, unavailableMessage = "Este ambiente não disponibiliza a cópia de imagens.") {
   if (typeof navigator.clipboard?.write !== "function" || typeof globalThis.ClipboardItem !== "function")
-    throw new Error("Este ambiente não disponibiliza a cópia de imagens.");
+    throw new Error(unavailableMessage);
   // Importante: iniciar a escrita diretamente no clique, sem awaits anteriores.
-  await navigator.clipboard.write([new ClipboardItem({ "image/png": blob })]);
+  const write = navigator.clipboard.write([new globalThis.ClipboardItem({ "image/png": blobOrPromise })]);
+  await write;
 }
 
 function showMobileShareDialog(blob, filename) {
@@ -2233,7 +2299,7 @@ function buildWrappedSections(m, a, theme, W, M, CW) {
       ];
 
       const row2 = [
-        [formatDuration(m.listening), "TEMPO ESTIMADO"],
+        [formatEstimatedMinutes(m.listening), "TEMPO ESTIMADO"],
         [`${m.activeDays}/${m.daysInPeriod}`, "DIAS COM ESCUTA"],
         [m.avgPerDay.toFixed(1).replace(".", ","), "MÉDIA POR DIA"],
         [m.peak ? fmtShort(m.peak.ts) : "—", m.peak ? `DIA MAIS INTENSO · ${m.peak.count}` : "DIA MAIS INTENSO"]
@@ -2329,7 +2395,7 @@ function buildWrappedSections(m, a, theme, W, M, CW) {
       const boxes = [
         [nf(r.scrobbles), "SCROBBLES"],
         [String(r.distinctTracks), "FAIXAS DIFERENTES"],
-        [formatDuration(r.scrobbles * 180), "TEMPO ESTIMADO"]
+        [formatEstimatedMinutes(r.scrobbles * ESTIMATED_SECONDS_PER_SCROBBLE), "TEMPO ESTIMADO"]
       ];
 
       boxes.forEach(([v, l], i) => {
@@ -2644,7 +2710,7 @@ async function exportWrapped(data, button, copyOnly = false) {
     if (!blob) throw new Error("Não foi possível gerar o PNG.");
 
     const saved = copyOnly ? (await copyExportImage(blob), {method:"copy"}) : await saveExportBlob(blob, `relatorio-musical-${fileSlug(periodLabel())}.png`);
-    
+
     if (saved.method === "cancelled") { button.textContent = "Exportação cancelada"; restore(1800); return; }
     button.textContent = saved.method === "copy" ? "✓ Imagem copiada" : "✓ Imagem exportada";
 
@@ -2934,10 +3000,8 @@ function renderTopster(root, data) {
       copyButton.disabled = true;
       const old = copyButton.textContent;
       try {
-        // ClipboardItem aceita promessa do PNG, preservando a ativação do clique.
-        if (typeof navigator.clipboard?.write !== "function" || typeof globalThis.ClipboardItem !== "function") throw new Error("Clipboard de imagens indisponível.");
-        const pendingBlob = canvasToBlob(currentCanvas);
-        await navigator.clipboard.write([new ClipboardItem({"image/png": pendingBlob})]);
+        // Inicia a escrita no clique; ClipboardItem aceita a promessa do PNG.
+        await copyExportImage(canvasToBlob(currentCanvas), "Clipboard de imagens indisponível.");
         copyButton.textContent = "✓ Copiado";
       } catch (error) { console.error("Topster — cópia:", error); new Notice(`Não foi possível copiar: ${error.message}`, 3500); }
       setTimeout(() => {copyButton.disabled=false;copyButton.textContent=old;},1600);
@@ -3068,7 +3132,7 @@ function renderTopster(root, data) {
         blob,
         `topster-${topsterOpts.source}-${topsterOpts.size}x${topsterOpts.size}-${fileSlug(periodLabel())}.png`
       );
-      
+
 
       exportButton.textContent = saved.method === "cancelled" ? "Exportação cancelada" : (saved.method === "preview" ? "✓ Prévia aberta" : "✓ Imagem exportada");
     } catch (error) {
@@ -3095,7 +3159,7 @@ function renderTopster(root, data) {
 function render(root, data) {
   root.empty();
 
-  root.addClass("music-report"); root.addClass("ntn-visual-beta");
+  root.addClass("music-report"); root.addClass("ntn-visual");
 
   addStyles(root);
 
@@ -3151,10 +3215,9 @@ function render(root, data) {
     button.onclick = async () => {
       state.period = key;
       if (key === "custom" && (!state.customFrom || !state.customTo)) {
-        const d = new Date();
-        const fmt = x => `${x.getFullYear()}-${String(x.getMonth()+1).padStart(2,"0")}-${String(x.getDate()).padStart(2,"0")}`;
-        state.customFrom = fmt(new Date(d.getFullYear(),d.getMonth(),1));
-        state.customTo = fmt(d);
+        const defaults = defaultCustomDateRange();
+        state.customFrom = defaults.from;
+        state.customTo = defaults.to;
       }
       localStorage.setItem(CFG.stateKey + ":period", key);
 
@@ -3164,13 +3227,36 @@ function render(root, data) {
 
   if (state.period === "custom") {
     const range = root.createDiv({cls:"nr-custom-range"});
-    const start = range.createEl("input",{type:"date",attr:{"aria-label":"Data inicial"}});
-    const end = range.createEl("input",{type:"date",attr:{"aria-label":"Data final"}});
+    const desktopDatePickers = !isMobileReport();
+    const createDateField = (inputLabel, pickerLabel) => {
+      const field = desktopDatePickers ? range.createDiv({cls:"nr-date-field"}) : range;
+      const input = field.createEl("input",{type:"date",attr:{"aria-label":inputLabel}});
+      if (desktopDatePickers) {
+        input.addClass("nr-custom-date-desktop");
+        const picker = field.createEl("button",{
+          cls:"nr-date-picker",
+          text:"📅",
+          attr:{type:"button","aria-label":pickerLabel}
+        });
+        picker.onclick = () => {
+          try {
+            if (typeof input.showPicker === "function") input.showPicker();
+            else { input.focus(); input.click(); }
+          } catch (_) {
+            input.focus();
+            input.click();
+          }
+        };
+      }
+      return input;
+    };
+    const start = createDateField("Data inicial", "Abrir calendário da data inicial");
+    const end = createDateField("Data final", "Abrir calendário da data final");
     const today = new Date();
-    const localISO = d => `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,"0")}-${String(d.getDate()).padStart(2,"0")}`;
-    start.value = state.customFrom || localISO(new Date(today.getFullYear(),today.getMonth(),1));
-    end.value = state.customTo || localISO(today);
-    end.max = localISO(today); start.max = localISO(today);
+    const defaults = defaultCustomDateRange(today);
+    start.value = state.customFrom || defaults.from;
+    end.value = state.customTo || defaults.to;
+    end.max = defaults.to; start.max = defaults.to;
     const apply = range.createEl("button",{text:"Aplicar período",cls:"nr-apply"});
     apply.onclick = async () => {
       const a=parseLocalDate(start.value),b=parseLocalDate(end.value);
@@ -3230,7 +3316,7 @@ async function build(root) {
   const myBuildToken = ++reportBuildToken;
   root.empty();
 
-  root.addClass("music-report"); root.addClass("ntn-visual-beta");
+  root.addClass("music-report"); root.addClass("ntn-visual");
 
   addStyles(root);
 
@@ -3355,12 +3441,12 @@ async function build(root) {
         state.period = key;
         if (key === "custom") {
           const now = new Date();
-          const fmt = d => `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,"0")}-${String(d.getDate()).padStart(2,"0")}`;
           const from = parseLocalDate(state.customFrom);
           const to = parseLocalDate(state.customTo);
           if (!from || !to || from > to || from > now) {
-            state.customFrom = fmt(new Date(now.getFullYear(),now.getMonth(),1));
-            state.customTo = fmt(now);
+            const defaults = defaultCustomDateRange(now);
+            state.customFrom = defaults.from;
+            state.customTo = defaults.to;
             localStorage.setItem(CFG.stateKey + ":customFrom", state.customFrom);
             localStorage.setItem(CFG.stateKey + ":customTo", state.customTo);
           }

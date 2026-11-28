@@ -8,17 +8,17 @@ Leia-o antes de alterações significativas e consulte o [README](README.md) par
 instalação e orientações ao usuário. Informações técnicas abaixo foram conferidas
 no README, no bootstrap, no manifesto e nos seis anexos da release estável.
 
-Referência de código desta revisão: **Note to Note v1.3.0 — Padronização Visual**.
+Referência de código desta revisão: **Note to Note v1.3.1**.
 O `manifest.json` versionado na raiz identifica os seis módulos oficiais em `src/`,
 seus destinos, versões, bytes e SHA-256. O instalador continua consumindo uma cópia
 desse manifesto anexada à release do GitHub, sem ler o checkout. A promoção da
 padronização visual foi aprovada pelo mantenedor; não há novo ciclo de redesign.
 
-A base publicada anterior foi conferida por `releases/latest`: v1.2.1, publicada
-em 29/10/2026 UTC, Central 1.8/Roleta 1.1. Seu manifesto permanece como referência
-histórica em `docs/references/manifest-v1.2.1.json`. Consulte a API antes de afirmar
-qual é a última release remota. Versão geral, versão individual e chave de estado
-persistido são conceitos diferentes. Consulte [CHANGELOG.md](docs/CHANGELOG.md).
+O checkout registra a v1.3.0 como release estável anterior; a tag e o changelog
+locais foram conferidos. O manifesto da v1.2.1, publicada em 29/10/2026 UTC, permanece
+como referência histórica em `docs/references/manifest-v1.2.1.json`. Consulte a API
+antes de afirmar a última release remota. Versão geral, versão individual e chave de
+estado persistido são conceitos diferentes. Consulte [CHANGELOG.md](docs/CHANGELOG.md).
 
 ## 2. Visão geral e ambiente de execução
 
@@ -47,7 +47,7 @@ note-to-note/
 ├── src/
 │   ├── Central.md, Configuracoes.md, Diario.Musical.md
 │   └── Monitor.md, Relatorio.md, Roleta.md
-├── betas/                  # seis Betas ativas, snapshots e backups imutáveis
+├── betas/                  # duas Betas ativas, snapshots e backups imutáveis
 ├── tests/                  # lógica, sintaxe e contratos com mocks
 ├── tools/                  # preparo e validação da distribuição
 └── docs/                   # CHANGELOG.md, design system, validação e referências
@@ -58,16 +58,16 @@ downloads: o bootstrap e o gerenciador continuam consumindo **anexos de GitHub
 Releases**, sem ler `src/`. Alterar um arquivo nessa pasta não atualiza
 automaticamente os cofres dos usuários nem publica uma release.
 
-### Mapeamento do manifesto da v1.3.0
+### Mapeamento do manifesto da v1.3.1
 
 | Arquivo distribuído e versionado em `src/` | Módulo | Versão | Nota instalada, relativa ao cofre |
 | --- | --- | --- | --- |
 | `Configuracoes.md` | Central de Configurações | 2.6.0 | `Musicas/Sistema/Configurações.md` |
 | `Central.md` | Central de Descoberta Musical | 1.9.0 | `Central.md` |
-| `Diario.Musical.md` | Diário Musical | 1.4.0 | `Diário Musical.md` |
+| `Diario.Musical.md` | Diário Musical | 1.5.0 | `Diário Musical.md` |
 | `Monitor.md` | Monitor Last.fm → MediaDB | 1.31.0 | `Monitor.md` |
-| `Roleta.md` | Roleta Musical | 1.2.0 | `Roleta.md` |
-| `Relatorio.md` | Relatório Musical | 3.7.0 | `Relatório.md` |
+| `Roleta.md` | Roleta Musical | 1.3.0 | `Roleta.md` |
+| `Relatorio.md` | Relatório Musical | 3.8.0 | `Relatório.md` |
 
 Preserve os nomes dos anexos, inclusive pontos, ausência de acentos e caixa.
 Os nomes das notas instaladas são outro contrato. No manifesto, apenas
@@ -163,6 +163,10 @@ todos os campos das notas existentes. A criação manual inicializa
 `personalRating: 0` e `scrobbles: 1`, mas não grava `cataloguedAt`: espera o
 plugin complementar para esse campo. A consulta local e o cadastro manual não
 fazem do Last.fm ou Spotify um requisito universal do Diário.
+Na v1.5.0, o cabeçalho mostra estatísticas e a interface pode destacar o álbum
+catalogado mais recentemente e até cinco notas válidas com maior avaliação.
+A biblioteca alterna entre lista e capas; busca, filtros e ordenação continuam
+operando sobre o mesmo catálogo, sem salvar o modo de visualização ou os destaques.
 
 ### 4.4. Monitor Musical — `src/Monitor.md`
 
@@ -219,6 +223,9 @@ elegíveis. Diagnóstico usa categorias de afinidade, sem alegar medição objet
 áudio. IDs/edições equivalentes ajudam a evitar repetição até esgotar os elegíveis.
 Reiniciar sessão não altera o catálogo ou preferências persistidas. Filtros, Surpresa,
 áudio, animação, pular, caches e a chave `roleta-albuns-v03` permanecem compatíveis.
+Na 1.3.0, o limite de nota é informado em campos numéricos mínimo/máximo, na escala
+de 1 a 10 em passos de 0,5. A ativação segue pelo checkbox; o intervalo e o critério
+inclusivo de `applyFilters` não mudam.
 
 ### 4.6. Relatório Musical — `src/Relatorio.md`
 
@@ -229,6 +236,11 @@ Usa Last.fm para audições e metadados, catálogo local para relacionar o acerv
 e Deezer para enriquecimento, incluindo capas. Não depende universalmente do
 plugin MediaDB para ler notas já existentes nem de Spotify para coletar o
 histórico Last.fm.
+
+Na versão 3.8.0, os controles e a apresentação foram ajustados para telas estreitas;
+um novo período personalizado inicia no primeiro dia do mês atual e termina hoje.
+Tempos estimados são exibidos em minutos. A normalização de títulos foi reunida
+em uma função compartilhada para evitar repetição de lógica.
 
 A coleta é paginada e tem limite de segurança de 250 páginas; o código prevê
 aviso de coleta incompleta. Sessões usam parâmetros de duas faixas e intervalo
@@ -381,7 +393,9 @@ após PR/merge; não existe atualização automática do cofre a partir do Git.
 ## 7. Estado estável, limites e validação desta organização
 
 Os hashes abaixo registram a origem histórica da v1.2.1, não os assets atuais.
-A referência atual é o manifesto da raiz, para v1.3.0.
+A referência anterior é o manifesto arquivado da v1.2.1; o manifesto da raiz descreve
+a v1.3.1 preparada. Roleta, Diário Musical e Relatório avançam individualmente nesta
+versão; o Relatório passa de 3.7.0 para 3.8.0 sem mudança funcional.
 O changelog destaca Já conheço na Descoberta 1.8 e a experiência animada da
 Roleta 1.1; os demais módulos mantêm versões anteriores. Comentários históricos
 dentro do código podem mencionar versões mais antigas; não os use isoladamente
@@ -464,15 +478,18 @@ devem ser identificados como tais, e limitações de validação sempre declarad
 
 ## 10. Visual, organização e versionamento atuais
 
-A padronização aprovada foi incorporada aos seis oficiais. Tokens, hierarquia,
-componentes, foco, responsividade e particularidades estão em `docs/design-system.md`.
+A padronização visual aprovada na v1.3.0 segue nos seis oficiais. A v1.3.1 altera
+localmente o filtro de nota da Roleta e a apresentação/navegação do Diário Musical;
+tokens, foco e responsividade continuam documentados em `docs/design-system.md`.
 Cada módulo contém seu CSS isolado, sem dependência global. A Central/Roleta mantêm
 etapas; Diário é catálogo, Monitor é diagnóstico, Relatório é análise e Configurações
-é administração. Cálculos, dados e integrações dos quatro últimos não mudaram.
+é administração. Não houve mudança nos contratos de dados ou integrações.
 O prefixo técnico `ntn-visual-beta` e IDs de CSS herdados permanecem intencionalmente
 mesmo no oficial para não alterar o visual aprovado; não são rótulos exibidos.
 
-As seis betas ativas em `betas/` mantêm os nomes canônicos acrescidos de `-Beta.md`.
+As duas betas ativas em `betas/` mantêm os nomes canônicos acrescidos de `-Beta.md`:
+`Roleta-Beta.md` e `Diario.Musical-Beta.md`. Betas promovidas sem diferenças próprias
+foram retiradas após a v1.3.1; seus backups e snapshots históricos permanecem intactos.
 Snapshots/versões antigas ficam em `betas/central-musical` e `betas/roleta-musical`.
 Backups `pre-padronizacao` preservam os módulos da v1.2.1 publicada; backups
 `pre-release-v1.3.0` preservam os oficiais locais anteriores a esta promoção visual.

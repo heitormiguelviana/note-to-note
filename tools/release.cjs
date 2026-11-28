@@ -4,7 +4,7 @@ const {versions}=require('./release-source.cjs');
 const manifest=JSON.parse(fs.readFileSync('manifest.json'));
 const previous=JSON.parse(fs.readFileSync('docs/references/manifest-v1.2.1.json'));
 const canonical=new Map(previous.components.map(c=>[c.id,c]));
-if(manifest.schemaVersion!==1||manifest.project!=='Note to Note'||manifest.channel!=='stable'||manifest.release!=='1.3.0')throw Error('Cabeçalho do manifesto inválido');
+if(manifest.schemaVersion!==1||manifest.project!=='Note to Note'||manifest.channel!=='stable'||!/^\d+\.\d+\.\d+$/.test(manifest.release))throw Error('Cabeçalho do manifesto inválido');
 if(manifest.components.length!==6)throw Error('São necessários seis módulos');
 const ids=new Set();
 for(const c of manifest.components){

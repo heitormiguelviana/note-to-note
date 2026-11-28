@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "project": "Note to Note",
-  "release": "1.3.0",
+  "release": "1.3.1",
   "channel": "stable",
   "description": "Manifesto de distribuição dos sistemas Note to Note para Obsidian.",
   "components": [
@@ -18,11 +18,11 @@
     {
       "id": "diario",
       "name": "Diário Musical",
-      "version": "1.4.0",
+      "version": "1.5.0",
       "source": "Diario.Musical.md",
       "destination": "Diário Musical.md",
-      "sha256": "9cd0cf431e984dfbdfd4842818ae4a7739d371511877873db6c323e165dec1fe",
-      "sizeBytes": 48189,
+      "sha256": "3a73344659f0bd29789eeb1efd6a2bc3b25f6ab4a36100697ad0df8a5857bee3",
+      "sizeBytes": 56644,
       "required": false
     },
     {
@@ -38,21 +38,21 @@
     {
       "id": "relatorio",
       "name": "Relatório Musical",
-      "version": "3.7.0",
+      "version": "3.8.0",
       "source": "Relatorio.md",
       "destination": "Relatório.md",
-      "sha256": "3bf93d634160ab19ef2528002944c3280dc45aac93f79ecfebb7a980e9c5e4e4",
-      "sizeBytes": 118337,
+      "sha256": "8a4726e5c6752a6079d1972c59cdc17497dba48c51cb7630d8ff373e123685e0",
+      "sizeBytes": 115512,
       "required": false
     },
     {
       "id": "roleta",
       "name": "Roleta Musical",
-      "version": "1.2.0",
+      "version": "1.3.0",
       "source": "Roleta.md",
       "destination": "Roleta.md",
-      "sha256": "f84f28816458e9bd183ec5ff1947ca31dd9b095d50a25146eed64699bbfade45",
-      "sizeBytes": 132638,
+      "sha256": "0e492267a567c811eb8f3737a649003a92a91201d80548926f74583373c66fbd",
+      "sizeBytes": 132363,
       "required": false
     },
     {

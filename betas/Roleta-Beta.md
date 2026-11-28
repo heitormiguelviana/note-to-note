@@ -24,7 +24,7 @@
 // - Consulta incremental com concorrência limitada
 //
 // Novo na V0.40:
-// - Filtro de nota por intervalo (slider 1–10, liga/desliga)
+// - Filtro de nota por intervalo (campos numéricos 1–10, liga/desliga)
 // - Filtro de tempo por cataloguedAt (há mais de / nos últimos)
 // - Filtros de acervo só aparecem em "Já catalogado"
 // - Detecção de álbuns catalogados reescrita (links, listas,
@@ -2125,16 +2125,10 @@ style.textContent = `
 .roleta-group-value.is-off {color:var(--nt-muted)}
 .roleta-group-body {margin-top:10px}
 .roleta-group-body.is-off {opacity:.42;pointer-events:none}
-.roleta-range {position:relative;height:30px;margin:0 8px}
-.roleta-range-track,.roleta-range-fill {position:absolute;top:12px;height:6px;border-radius:3px}
-.roleta-range-track {left:0;right:0;background:var(--nt-line)}
-.roleta-range-fill {background:var(--nt-accent)}
-.roleta-range input[type=range] {position:absolute;left:-8px;width:calc(100% + 16px);top:0;height:30px;margin:0;background:none;pointer-events:none;-webkit-appearance:none;appearance:none}
-.roleta-range input[type=range]::-webkit-slider-runnable-track {background:none;border:0;height:30px}
-.roleta-range input[type=range]::-webkit-slider-thumb {-webkit-appearance:none;pointer-events:auto;width:18px;height:18px;margin-top:6px;border-radius:50%;background:var(--nt-accent);border:2px solid var(--nt-bg);cursor:pointer}
-.roleta-range input[type=range]::-moz-range-track {background:none;border:0}
-.roleta-range input[type=range]::-moz-range-thumb {pointer-events:auto;width:16px;height:16px;border-radius:50%;background:var(--nt-accent);border:2px solid var(--nt-bg);cursor:pointer}
-.roleta-range-scale {display:flex;justify-content:space-between;font-size:10px;color:var(--nt-muted)}
+.roleta-rating-row {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:9px;min-width:0}
+.roleta-rating-field {display:flex;flex-direction:column;gap:5px;min-width:0}
+.roleta-rating-field label {font-size:11px;color:var(--nt-muted);font-weight:600}
+.roleta-rating-field input {width:100%;min-width:0;max-width:100%;box-sizing:border-box}
 .roleta-time-row {display:flex;gap:8px;flex-wrap:wrap}
 .roleta-time-row select {flex:1;min-width:130px}
 .roleta-time-row input {width:90px;flex:0 0 90px}
@@ -2441,43 +2435,44 @@ function renderAcervoFilters() {
 
   const ratingValue = ratingHead.createDiv({ cls: "roleta-group-value" });
   const ratingBody = rating.createDiv({ cls: "roleta-group-body" });
+  const ratingRow = ratingBody.createDiv({ cls: "roleta-rating-row" });
 
-  const range = ratingBody.createDiv({ cls: "roleta-range" });
-
-  range.createDiv({ cls: "roleta-range-track" });
-
-  const fill = range.createDiv({ cls: "roleta-range-fill" });
-
-  const makeSlider = value => {
-    const input = range.createEl("input", { type: "range" });
-
-    input.min = String(CFG.ratingMin);
-    input.max = String(CFG.ratingMax);
-    input.step = String(CFG.ratingStep);
-    input.value = String(value);
-
-    return input;
+  const makeRatingField = (label, value) => {
+    const field = ratingRow.createDiv({ cls: "roleta-rating-field" });
+    field.createEl("label", { text: label });
+    return field.createEl("input", {
+      type: "number",
+      attr: {
+        min: String(CFG.ratingMin), max: String(CFG.ratingMax),
+        step: String(CFG.ratingStep), value: String(value), inputmode: "decimal"
+      }
+    });
   };
 
-  const minInput = makeSlider(state.ratingMin);
-  const maxInput = makeSlider(state.ratingMax);
+  const minInput = makeRatingField("Mínima", state.ratingMin);
+  const maxInput = makeRatingField("Máxima", state.ratingMax);
 
-  const scale = ratingBody.createDiv({ cls: "roleta-range-scale" });
-
-  for (let i = CFG.ratingMin; i <= CFG.ratingMax; i++) scale.createSpan({ text: String(i) });
-
-  const span = CFG.ratingMax - CFG.ratingMin;
+  const normalizeRatingInput = (input, fallback, otherBound) => {
+    const raw = input.value.trim();
+    if (!raw) {
+      input.value = String(fallback);
+      return fallback;
+    }
+    const parsed = Number(raw);
+    if (!Number.isFinite(parsed)) {
+      input.value = String(fallback);
+      return fallback;
+    }
+    const stepped = Math.round(parsed / CFG.ratingStep) * CFG.ratingStep;
+    const bounded = Math.min(CFG.ratingMax, Math.max(CFG.ratingMin, stepped));
+    const consistent = input === minInput ? Math.min(bounded, otherBound) : Math.max(bounded, otherBound);
+    input.value = String(consistent);
+    return consistent;
+  };
 
   function paintRating() {
-    const a = ((state.ratingMin - CFG.ratingMin) / span) * 100;
-    const b = ((state.ratingMax - CFG.ratingMin) / span) * 100;
-
-    fill.style.left = `${a}%`;
-    fill.style.width = `${b - a}%`;
-
-    // quando os dois polegares ficam juntos no fim, o mínimo precisa ficar por cima
-    minInput.style.zIndex = state.ratingMin >= CFG.ratingMax - 1 ? "5" : "3";
-    maxInput.style.zIndex = "4";
+    minInput.value = String(state.ratingMin);
+    maxInput.value = String(state.ratingMax);
 
     ratingValue.textContent = state.ratingEnabled
       ? `${fmtRating(state.ratingMin)} – ${fmtRating(state.ratingMax)}`
@@ -2487,21 +2482,23 @@ function renderAcervoFilters() {
     ratingBody.classList.toggle("is-off", !state.ratingEnabled);
   }
 
-  minInput.addEventListener("input", async () => {
-    state.ratingMin = Math.min(Number(minInput.value), state.ratingMax);
-    minInput.value = String(state.ratingMin);
+  const updateRatingBound = async (input, commit = false) => {
+    if (input.value.trim() === "") {
+      if (!commit) return;
+      input.value = String(input === minInput ? state.ratingMin : state.ratingMax);
+      return;
+    }
+    if (input === minInput) state.ratingMin = normalizeRatingInput(input, state.ratingMin, state.ratingMax);
+    else state.ratingMax = normalizeRatingInput(input, state.ratingMax, state.ratingMin);
     saveState();
     paintRating();
     await refreshStats();
-  });
+  };
 
-  maxInput.addEventListener("input", async () => {
-    state.ratingMax = Math.max(Number(maxInput.value), state.ratingMin);
-    maxInput.value = String(state.ratingMax);
-    saveState();
-    paintRating();
-    await refreshStats();
-  });
+  minInput.addEventListener("input", () => updateRatingBound(minInput));
+  maxInput.addEventListener("input", () => updateRatingBound(maxInput));
+  minInput.addEventListener("change", () => updateRatingBound(minInput, true));
+  maxInput.addEventListener("change", () => updateRatingBound(maxInput, true));
 
   ratingCheck.addEventListener("change", async () => {
     state.ratingEnabled = ratingCheck.checked;

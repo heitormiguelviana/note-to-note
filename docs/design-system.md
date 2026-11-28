@@ -3,7 +3,8 @@
 Os seis módulos oficiais e suas betas são autossuficientes: cada nota contém os mesmos tokens e as regras
 comuns, além de ajustes próprios. Não há CSS externo obrigatório nem novo instalador.
 O visual aprovado foi promovido para os seis oficiais na v1.3.0. Instalações remotas
-continuam consumindo os assets da release publicada. As betas-fonte foram preservadas.
+continuam consumindo os assets da release publicada. As betas ativas com diferenças
+próprias permanecem em `betas/`; backups e snapshots históricos também foram mantidos.
 
 ## Auditoria das interfaces usadas como base
 
