@@ -1,4 +1,4 @@
-// Valida o contrato real do bootstrap/gerenciador e prepara apenas os oito assets oficiais.
+// Valida módulos e recurso compartilhado no contrato oficial de distribuição.
 const fs=require('node:fs'),path=require('node:path'),crypto=require('node:crypto');
 const {versions}=require('./release-source.cjs');
 const manifest=JSON.parse(fs.readFileSync('manifest.json'));
@@ -16,12 +16,19 @@ for(const c of manifest.components){
  if(!bytes.toString().startsWith('```dataviewjs'))throw Error('Nota DataviewJS inválida');
 }
 if(!fs.existsSync('docs/CHANGELOG.md'))throw Error('Changelog ausente');
+if(!Array.isArray(manifest.sharedAssets)||manifest.sharedAssets.length!==1)throw Error('É necessário um recurso compartilhado MusicBrainz.');
+for(const a of manifest.sharedAssets){
+ if(a.id!=='musicbrainz'||a.source!=='MusicBrainz.js'||a.storageKey!=='ntn-musicbrainz-source-v1'||!/^[0-9]+(?:\.[0-9]+){1,2}$/.test(a.version)||!Number.isSafeInteger(a.sizeBytes)||a.sizeBytes<1||a.sizeBytes>100000||!/^[0-9a-f]{64}$/.test(a.sha256))throw Error('Contrato inválido para recurso compartilhado.');
+ const bytes=fs.readFileSync(path.join('src',a.source));
+ if(bytes.length!==a.sizeBytes||crypto.createHash('sha256').update(bytes).digest('hex')!==a.sha256)throw Error('Integridade divergente: recurso compartilhado '+a.id);
+}
 if(process.argv[2]==='--output'){
  if(!process.argv[3])throw Error('Informe diretório de saída');
  const output=path.resolve(process.argv[3]);fs.mkdirSync(output,{recursive:true});
  for(const c of manifest.components)fs.copyFileSync(path.join('src',c.source),path.join(output,c.source));
+ for(const a of manifest.sharedAssets)fs.copyFileSync(path.join('src',a.source),path.join(output,a.source));
  fs.copyFileSync('manifest.json',path.join(output,'manifest.json'));
  fs.copyFileSync('docs/CHANGELOG.md',path.join(output,'CHANGELOG.md'));
- console.log('Oito assets preparados em '+output);
+ console.log('Nove assets preparados em '+output);
 }
 console.log('Manifesto e seis módulos válidos para v'+manifest.release);

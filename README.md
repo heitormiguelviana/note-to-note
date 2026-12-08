@@ -73,6 +73,8 @@ SeuCofre/
 
 Os cinco módulos musicais são instalados na raiz do cofre; a Central de Configurações fica em `Musicas/Sistema/`. O nome do arquivo **anexado à release** pode ser diferente do nome da nota **instalada no Obsidian**: essa correspondência é definida no `manifest.json`.
 
+A camada compartilhada MusicBrainz é distribuída como recurso oficial da release e sincronizada automaticamente pelo gerenciador de módulos para o armazenamento local do Obsidian. Não cria arquivo adicional no cofre. O Monitor carrega `globalThis.NoteToNoteMusicBrainz` antes de usá-la; outros módulos DataviewJS podem fazer o mesmo. O cache fica em `localStorage` no dispositivo e não sincroniza entre dispositivos.
+
 ## 🔄 Atualizações e integridade
 
 A Central de Configurações consulta a **[última release estável](https://github.com/heitormiguelviana/note-to-note/releases/latest)**, identifica módulos instalados, ausentes ou modificados e permite instalar ou atualizar módulos individualmente ou em conjunto.

@@ -1,7 +1,7 @@
 ```dataviewjs
 // ============================================================
-// MONITOR LAST.FM → MEDIADB
-// V1.31.0 — INTERFACE UNIFICADA, MOTOR PRESERVADO
+// MONITOR LISTENBRAINZ → MEDIADB
+// V1.32.0 — LISTENBRAINZ COM MUSICBRAINZ COMPARTILHADO
 // ============================================================
 //
 // Novo na V1.27:
@@ -17,17 +17,9 @@
 // ============================================================
 
 const CFG = {
-  version: "1.31.0",
+  version: "1.32.0",
 
   // ========================================================
-  // LAST.FM
-  // ========================================================
-
-  lastfmKey: "",
-  lastfmUser: "",
-
-  lastfmUrl: "https://ws.audioscrobbler.com/2.0/",
-
   // ========================================================
   // MONITOR
   // ========================================================
@@ -36,8 +28,10 @@ const CFG = {
 
   bootstrapLookbackHours: 72,
 
-  pageSize: 200,
-  maxPages: 10,
+  pageSize: 1000,
+  requestDelayMs: 1000,
+  rateLimitRetries: 3,
+  listenBrainzUserAgent: "NoteToNote/1.0 (Obsidian DataviewJS)",
 
   minSessionTracks: 2,
 
@@ -64,7 +58,10 @@ const CFG = {
 // Não usa credenciais embutidas como fallback.
 
 const MONITOR_CONFIG_PATH = "Musicas/Sistema/Configuracoes.json";
+const MUSICBRAINZ_SOURCE_KEY = "ntn-musicbrainz-source-v1";
+const MUSICBRAINZ_REQUIRED_VERSION = "1.2.0";
 let monitorConfigError = "";
+let musicBrainzService = null;
 
 async function loadMusicalConfig() {
   try {
@@ -80,15 +77,14 @@ async function loadMusicalConfig() {
       throw new Error("Versão do arquivo de configuração não reconhecida.");
     }
 
-    const user = String(config.lastfm?.username ?? "").trim();
-    const key = String(config.lastfm?.apiKey ?? "").trim();
+    const enabled = config.listenbrainz?.enabled === true;
+    const user = String(config.listenbrainz?.username ?? "").trim();
+    const token = String(config.listenbrainz?.token ?? "").trim();
     const root = String(config.paths?.musicRoot ?? "").trim();
     const central = String(config.paths?.central ?? "").trim();
 
-    if (!/^[A-Za-z0-9_-]{2,40}$/.test(user) ||
-        !/^[a-fA-F0-9]{32}$/.test(key)) {
-      throw new Error("Credenciais Last.fm ausentes ou inválidas no instalador.");
-    }
+    if (!enabled) throw new Error("ListenBrainz está desabilitado nas Configurações.");
+    if (!user) throw new Error("Nome de usuário ListenBrainz ausente nas Configurações.");
 
     const validPath = value =>
       !!value && !value.startsWith("/") &&
@@ -99,19 +95,40 @@ async function loadMusicalConfig() {
       throw new Error("Caminhos de músicas ou Central inválidos no instalador.");
     }
 
-    CFG.lastfmUser = user;
-    CFG.lastfmKey = key;
+    CFG.listenBrainzUser = user;
+    CFG.listenBrainzToken = token;
     CFG.musicRoot = root;
     CFG.centralPath = central;
     monitorConfigError = "";
   } catch (error) {
-    CFG.lastfmUser = "";
-    CFG.lastfmKey = "";
+    CFG.listenBrainzUser = "";
+    CFG.listenBrainzToken = "";
     monitorConfigError = error?.message || "Falha ao ler a configuração Musical.";
   }
 }
 
 await loadMusicalConfig();
+
+// Optional shared enrichment: a missing/offline MusicBrainz service never blocks ListenBrainz.
+try {
+  const helperSource = localStorage.getItem(MUSICBRAINZ_SOURCE_KEY);
+  const existing = globalThis.NoteToNoteMusicBrainz;
+  const ready = existing?.version === MUSICBRAINZ_REQUIRED_VERSION &&
+    typeof existing.resolveListen === "function" && typeof existing.coverArt === "function";
+  if (helperSource && !ready) {
+    const http = typeof requestUrl === "function" ? requestUrl :
+      (typeof window !== "undefined" && typeof window.requestUrl === "function" ? window.requestUrl : null);
+    new Function("requestUrl", helperSource)(http);
+  }
+  musicBrainzService = globalThis.NoteToNoteMusicBrainz || null;
+  if (musicBrainzService?.version !== MUSICBRAINZ_REQUIRED_VERSION ||
+      typeof musicBrainzService?.resolveListen !== "function" || typeof musicBrainzService?.coverArt !== "function") {
+    musicBrainzService = null;
+    console.warn("Note to Note: camada MusicBrainz ausente ou desatualizada; atualize os módulos pela Central de Configurações.");
+  }
+} catch (error) {
+  console.warn("Note to Note: MusicBrainz compartilhado indisponível; Monitor seguirá com ListenBrainz.", error?.message || error);
+}
 
 
 // ============================================================
@@ -131,6 +148,8 @@ function createEmptyState() {
     ignoredSessions: [],
 
     lastPollAt: null,
+    listenBrainzCursorTs: null,
+    listenBrainzListenIds: [],
 
     // V1.27 — preferência de visualização (não faz parte da fila)
     showCatalogedOnly: false,
@@ -142,6 +161,7 @@ function createEmptyState() {
       lastTrack: "",
       lastAlbum: "",
       lastArtist: "",
+      musicBrainzMessage: "",
 
       lastSessionCount: 0,
       lastEligibleSessionCount: 0,
@@ -187,6 +207,10 @@ function loadState() {
         ? parsed.ignoredSessions
         : [],
 
+      listenBrainzListenIds: Array.isArray(parsed.listenBrainzListenIds)
+        ? parsed.listenBrainzListenIds
+        : [],
+
       // V1.27 — estado antigo sem o campo recebe o padrão (desligado)
       showCatalogedOnly: parsed.showCatalogedOnly === true
     };
@@ -197,10 +221,9 @@ function loadState() {
 }
 
 
-const state = loadState();
+let state = loadState();
 
-// V1.27 — sessões catalogadas da ÚLTIMA consulta (só em memória; derivado
-// do Last.fm + notas, nunca persistido e nunca misturado com a fila)
+// V1.27 — sessões catalogadas da ÚLTIMA consulta (só em memória)
 let catalogedSessions = [];
 let catalogedViewReady = false;
 
@@ -347,375 +370,175 @@ function releaseKey(album, artist) {
 }
 
 
-// ============================================================
-// LAST.FM — EXTRAÇÃO
-// ============================================================
-
-function extractArtist(track) {
-
-  if (!track) {
-    return "";
-  }
-
-  return safeString(track.artist);
+// ListenBrainz normalizes directly to the Monitor internal track shape.
+function normalizeListen(raw) {
+  const meta = raw?.track_metadata;
+  const info = meta?.additional_info || {};
+  const mapping = info.mbid_mapping || {};
+  const track = safeString(meta?.track_name);
+  const artist = safeString(meta?.artist_name);
+  const album = safeString(meta?.release_name);
+  const seconds = Number(raw?.listened_at);
+  const releaseMbid = safeString(info.release_mbid || mapping.release_mbid).toLowerCase();
+  const releaseGroupMbid = safeString(info.release_group_mbid || mapping.release_group_mbid).toLowerCase();
+  const recordingMbid = safeString(info.recording_mbid || mapping.recording_mbid).toLowerCase();
+  const coverArtReleaseMbid = safeString(info.caa_release_mbid || mapping.caa_release_mbid).toLowerCase();
+  if (!track || !artist || (!album && !releaseMbid && !releaseGroupMbid && !recordingMbid) || !Number.isFinite(seconds) || seconds <= 0) return null;
+  const timestamp = seconds * 1000;
+  const recording = recordingMbid;
+  const id = safeString(raw?.listen_id || raw?.listen_uuid || raw?.uuid) ||
+    [seconds, recording, normalizeText(track), normalizeText(artist), normalizeText(album)].join("|||");
+  return {track, artist, album, timestamp, imageUrl:"", artistKey:artistKey(artist), albumKey:albumKey(album), listenId:id,
+    recordingMbid:recording, releaseMbid, releaseGroupMbid, coverArtReleaseMbid,
+    artistMbids:Array.isArray(info.artist_mbids)?info.artist_mbids:(mapping.artist_mbids || []), coverArtUrl:""};
 }
 
-
-function extractAlbum(track) {
-
-  if (!track) {
-    return "";
+let lastListenBrainzRequestAt = 0;
+async function listenBrainzRequest(url) {
+  const wait = CFG.requestDelayMs - (Date.now() - lastListenBrainzRequestAt);
+  if (wait > 0) await sleep(wait);
+  const http = typeof requestUrl === "function" ? requestUrl : (typeof window !== "undefined" ? window.requestUrl : null);
+  if (typeof http !== "function") throw new Error("requestUrl do Obsidian não está disponível; consulta ao ListenBrainz cancelada para não enviar User-Agent anônimo.");
+  const headers = {"User-Agent": CFG.listenBrainzUserAgent, "Accept":"application/json"};
+  if (CFG.listenBrainzToken) headers.Authorization = "Token " + CFG.listenBrainzToken;
+  lastListenBrainzRequestAt = Date.now();
+  let response;
+  for (let attempt=0;;attempt++) {
+    response = await http({url, method:"GET", headers, throw:false});
+    const status = Number(response.status || 200);
+    if (status !== 429 || attempt >= CFG.rateLimitRetries) break;
+    const rawReset = response.headers?.["x-ratelimit-reset-in"] || response.headers?.["X-RateLimit-Reset-In"] || response.headers?.get?.("X-RateLimit-Reset-In");
+    const seconds = Number(rawReset);
+    await sleep(Number.isFinite(seconds) && seconds >= 0 ? Math.ceil(seconds * 1000) : 1000 * (attempt + 1));
+    lastListenBrainzRequestAt = Date.now();
   }
-
-  return safeString(track.album);
+  const status = Number(response.status || 200);
+  if (status === 401) throw new Error("ListenBrainz recusou a consulta (HTTP 401). Verifique o usuário e, se configurado, o token.");
+  if (status === 404) throw new Error("Usuário ListenBrainz não encontrado (HTTP 404).");
+  if (status === 429) throw new Error("Limite de requisições do ListenBrainz excedido (HTTP 429).");
+  if (status >= 500) throw new Error(`ListenBrainz indisponível (HTTP ${status}).`);
+  if (status < 200 || status >= 300) throw new Error(`Erro HTTP ${status} do ListenBrainz.`);
+  let data = response.json;
+  if (!data) { try { data = JSON.parse(response.text); } catch (_) { throw new Error("Resposta inválida do ListenBrainz (JSON)."); } }
+  if (!data || !Array.isArray(data.payload?.listens)) throw new Error("Resposta inválida do ListenBrainz: lista de listens ausente.");
+  return data.payload.listens;
 }
 
-
-function extractTrackName(track) {
-
-  if (!track) {
-    return "";
-  }
-
-  return safeString(track.name);
-}
-
-
-function extractTimestamp(track) {
-
-  if (!track) {
-    return null;
-  }
-
-  if (track.date) {
-
-    if (track.date.uts !== undefined) {
-
-      const n = Number(track.date.uts);
-
-      if (Number.isFinite(n)) {
-        return n * 1000;
-      }
-    }
-
-    if (track.date["#text"]) {
-
-      const parsed = Date.parse(track.date["#text"]);
-
-      if (Number.isFinite(parsed)) {
-        return parsed;
-      }
-    }
-  }
-
-  if (track.uts !== undefined) {
-
-    const n = Number(track.uts);
-
-    if (Number.isFinite(n)) {
-      return n * 1000;
-    }
-  }
-
-  return null;
-}
-
-
-function extractImage(track) {
-
-  if (!track) {
-    return "";
-  }
-
-  const images = track.image;
-
-  if (Array.isArray(images)) {
-
-    const preferred = [
-      "extralarge",
-      "mega",
-      "large",
-      "medium",
-      "small"
-    ];
-
-    for (const size of preferred) {
-
-      const img = images.find(
-        x => x && x.size === size
-      );
-
-      const url = safeString(img);
-
-      if (url) {
-        return url;
-      }
-    }
-
-    for (const img of images) {
-
-      const url = safeString(img);
-
-      if (url) {
-        return url;
-      }
-    }
-  }
-
-  return "";
-}
-
-
-function isNowPlaying(track) {
-
-  if (!track) {
-    return false;
-  }
-
-  return (
-    track["@attr"] &&
-    (
-      track["@attr"].nowplaying === "true" ||
-      track["@attr"].nowplaying === true
-    )
-  );
-}
-
-
-// ============================================================
-// LAST.FM — CREDENCIAIS
-// ============================================================
-
-function hasLastFmCredentials() {
-
-  const key = safeString(CFG.lastfmKey);
-
-  const user = safeString(CFG.lastfmUser);
-
-  if (!key || !user) {
-    return false;
-  }
-
-  if (
-    key === "COLOQUE_SUA_LASTFM_KEY_AQUI" ||
-    user === "COLOQUE_SEU_USUARIO_LASTFM_AQUI"
-  ) {
-    return false;
-  }
-
-  return true;
-}
-
-
-// ============================================================
-// LAST.FM — REQUEST
-// ============================================================
-
-async function lastFmRequest(method, params = {}) {
-
-  const url = new URL(CFG.lastfmUrl);
-
-  url.searchParams.set("method", method);
-
-  url.searchParams.set("api_key", CFG.lastfmKey);
-
-  url.searchParams.set("format", "json");
-
-  for (const [key, value] of Object.entries(params)) {
-
-    if (
-      value !== undefined &&
-      value !== null &&
-      value !== ""
-    ) {
-      url.searchParams.set(key, String(value));
-    }
-  }
-
-  const response = await fetch(url.toString());
-
-  if (!response.ok) {
-
-    throw new Error(`Last.fm HTTP ${response.status}`);
-  }
-
-  const data = await response.json();
-
-  if (data.error) {
-
-    throw new Error(
-      `Last.fm ${data.error}: ${data.message || "erro desconhecido"}`
-    );
-  }
-
-  return data;
-}
-
-
-// ============================================================
-// LAST.FM — RECENT TRACKS
-// ============================================================
-
-function getTrackArray(data) {
-
-  if (!data) {
-    return [];
-  }
-
-  if (
-    data.recenttracks &&
-    Array.isArray(data.recenttracks.track)
-  ) {
-
-    return data.recenttracks.track;
-  }
-
-  if (
-    data.recenttracks &&
-    data.recenttracks.track
-  ) {
-
-    return [data.recenttracks.track];
-  }
-
-  return [];
-}
-
-
-async function fetchRecentTracks() {
-
-  if (!hasLastFmCredentials()) {
-
-    throw new Error(
-      "Last.fm não configurado. Verifique o Instalador Musical."
-    );
-  }
-
+async function fetchRecentTracks(cursorTs, previouslySeen = []) {
+  if (!CFG.listenBrainzUser) throw new Error(monitorConfigError || "ListenBrainz desabilitado ou usuário não configurado.");
+  const nowSeconds = Math.floor(Date.now()/1000);
+  const floorSeconds = cursorTs == null ? nowSeconds - CFG.bootstrapLookbackHours*3600 : Math.max(0, Math.floor(cursorTs/1000)-7200);
+  let maxTs = nowSeconds;
+  const seen = new Set(previouslySeen);
   const tracks = [];
-
-  const fromSeconds = Math.floor(
-    (
-      Date.now() -
-      CFG.bootstrapLookbackHours *
-      60 *
-      60 *
-      1000
-    ) / 1000
-  );
-
-  const toSeconds = Math.floor(Date.now() / 1000);
-
-  for (let page = 1; page <= CFG.maxPages; page++) {
-
-    const data = await lastFmRequest(
-      "user.getrecenttracks",
-      {
-        user: CFG.lastfmUser,
-
-        limit: CFG.pageSize,
-
-        page,
-
-        from: fromSeconds,
-
-        to: toSeconds
-      }
-    );
-
-    const batch = getTrackArray(data);
-
-    if (!batch.length) {
-      break;
-    }
-
+  let maxListenedAt = cursorTs == null ? null : cursorTs/1000;
+  while (maxTs > floorSeconds) {
+    const url = new URL(`https://api.listenbrainz.org/1/user/${encodeURIComponent(CFG.listenBrainzUser)}/listens`);
+    url.searchParams.set("count", String(CFG.pageSize));
+    url.searchParams.set("max_ts", String(maxTs));
+    const batch = await listenBrainzRequest(url.toString());
+    if (!batch.length) break;
+    let oldest = Infinity;
     for (const raw of batch) {
-
-      if (isNowPlaying(raw)) {
-        continue;
-      }
-
-      const trackName = extractTrackName(raw);
-
-      const artist = extractArtist(raw);
-
-      const album = extractAlbum(raw);
-
-      const timestamp = extractTimestamp(raw);
-
-      if (
-        !trackName ||
-        !artist ||
-        !album ||
-        !timestamp
-      ) {
-        continue;
-      }
-
-      tracks.push({
-        track: trackName,
-
-        artist,
-
-        album,
-
-        timestamp,
-
-        imageUrl: extractImage(raw),
-
-        artistKey: artistKey(artist),
-
-        albumKey: albumKey(album)
-      });
+      const seconds = Number(raw?.listened_at);
+      if (!Number.isFinite(seconds)) continue;
+      oldest = Math.min(oldest, seconds);
+      if (seconds < floorSeconds) continue;
+      const item = normalizeListen(raw);
+      if (!item) { state.diagnostics.lastApiMessage = "Alguns listens foram ignorados por metadados incompletos."; continue; }
+      if (seen.has(item.listenId)) continue;
+      seen.add(item.listenId);
+      tracks.push(item);
+      maxListenedAt = Math.max(maxListenedAt || 0, seconds);
     }
-
-    const attr =
-      data.recenttracks &&
-      data.recenttracks["@attr"];
-
-    const totalPages =
-      attr &&
-      Number(attr.totalPages);
-
-    if (
-      Number.isFinite(totalPages) &&
-      page >= totalPages
-    ) {
-      break;
-    }
-
-    if (batch.length < CFG.pageSize) {
-      break;
-    }
+    if (batch.length < CFG.pageSize || !Number.isFinite(oldest) || oldest <= floorSeconds || oldest >= maxTs) break;
+    maxTs = oldest - 1;
   }
-
-  const unique = new Map();
-
-  for (const item of tracks) {
-
-    const key = [
-      item.artistKey,
-      item.albumKey,
-      normalizeText(item.track),
-      item.timestamp
-    ].join("|||");
-
-    if (!unique.has(key)) {
-
-      unique.set(key, item);
-    }
-  }
-
-  return Array
-    .from(unique.values())
-    .sort(
-      (a, b) => a.timestamp - b.timestamp
-    );
+  tracks.sort((a,b)=>a.timestamp-b.timestamp);
+  return {tracks, maxListenedAt, listenIds:[...seen]};
 }
 
+async function enrichListenBrainzTracks(tracks, diagnostics = []) {
+  const report = message => { if (!diagnostics.includes(message)) diagnostics.push(message); };
+  if (!tracks.length) return tracks;
+  if (!musicBrainzService) {
+    report("MusicBrainz indisponível; usando os metadados recebidos do ListenBrainz.");
+    return tracks.filter(track => track.album && track.albumKey);
+  }
+  const groups = new Map();
+  for (const track of tracks) {
+    const key = track.releaseMbid || track.releaseGroupMbid ||
+      (track.albumKey ? `${track.albumKey}|||${track.artistKey}` : (track.recordingMbid || track.listenId));
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(track);
+  }
+  for (const group of groups.values()) {
+    // Prefer an item that already identifies a concrete release, including when
+    // the first listen in this release group only carried a release-group MBID.
+    const sample = group.find(track => track.releaseMbid) || group[0];
+    let coverReleaseMbid = sample.coverArtReleaseMbid || sample.releaseMbid || "";
+    try {
+      if (!sample.releaseMbid || !sample.releaseGroupMbid || !sample.album) {
+        const resolved = await musicBrainzService.resolveListen({recordingMbid:sample.recordingMbid,releaseMbid:sample.releaseMbid,releaseGroupMbid:sample.releaseGroupMbid,track:sample.track,artist:sample.artist,album:sample.album});
+        const ids = resolved.album || {};
+        if (resolved.release?.match !== "ambiguous") for (const track of group) {
+          track.releaseMbid ||= ids.releaseMbid || "";
+          track.releaseGroupMbid ||= ids.releaseGroupMbid || "";
+          if (!track.album && ids.title) track.album = ids.title;
+          track.albumKey = albumKey(track.album);
+        }
+        coverReleaseMbid ||= ids.coverArtReleaseMbid || "";
+        if (!ids.releaseMbid && !ids.coverArtReleaseMbid && !ids.releaseGroupMbid) {
+          report(resolved.release?.match === "ambiguous"
+            ? "Correspondência MusicBrainz ambígua; MBID de lançamento indisponível."
+            : "MBID de lançamento ausente para este álbum.");
+        }
+      }
+    } catch (error) {
+      const detail = String(error?.message || "");
+      const status = detail.match(/HTTP\s+\d{3}/i)?.[0];
+      report(status ? `Erro na API MusicBrainz (${status}).` : "Erro de rede na API MusicBrainz.");
+    }
+    coverReleaseMbid ||= group.find(track => track.coverArtReleaseMbid)?.coverArtReleaseMbid || group.find(track => track.releaseMbid)?.releaseMbid || "";
+    if (!coverReleaseMbid) report("MBID de lançamento ausente; capa não consultada.");
+    if (coverReleaseMbid && group.some(track => !track.imageUrl)) {
+      try {
+        const art = await musicBrainzService.coverArt(coverReleaseMbid);
+        const thumbs = art.front?.thumbnails || {};
+        const imageUrl = thumbs.large || thumbs["500"] || thumbs["250"] || thumbs.small || art.front?.image || "";
+        if (!art.available || !art.front) {
+          report("Lançamento encontrado, mas sem capa frontal no Cover Art Archive.");
+        } else {
+          let validUrl = false;
+          try { const parsed = new URL(imageUrl); validUrl = parsed.protocol === "https:"; } catch (_) {}
+          if (!validUrl) {
+            report("URL da capa inválida; imagem não aplicada.");
+          } else {
+            let applied = 0;
+            for (const track of group) if (!track.imageUrl) { track.imageUrl = imageUrl; applied++; }
+            if (applied) report(`Capa encontrada e aplicada a ${applied} faixa(s).`);
+          }
+        }
+      } catch (error) {
+        const detail = String(error?.message || "");
+        const status = detail.match(/HTTP\s+\d{3}/i)?.[0];
+        report(status ? `Erro na API Cover Art Archive (${status}).` : "Erro de rede no Cover Art Archive.");
+      }
+    }
+  }
+  return tracks.filter(track => track.album && track.albumKey);
+}
 
-// ============================================================
-// SESSÕES — V1.26
-// ============================================================
+function handleCoverImageError(image) {
+  const message = "URL da capa inválida ou inacessível no dispositivo.";
+  state.diagnostics.musicBrainzMessage = message;
+  const monitorRoot = image.closest?.(".music-monitor-v126");
+  const status = monitorRoot?.querySelector?.(".mm-status-detail");
+  if (status) status.textContent = message;
+  const parent = image.parentElement;
+  if (parent?.createDiv) parent.createDiv({cls:"mm-cover-empty",text:"Capa indisponível"});
+  image.remove();
+}
 
 function artistVariants(value) {
   const raw = safeString(value);
@@ -725,7 +548,6 @@ function artistVariants(value) {
   const pieces = raw.split(/\s+(?:feat\.?|ft\.?|featuring|with|vs\.?|x)\s+|\s*;\s*|\s+&\s+/i);
   return [...new Set([normalizeText(raw), ...pieces.map(normalizeText)].filter(Boolean))];
 }
-
 function artistsCompatible(a, b) {
   const av = artistVariants(a);
   const bv = artistVariants(b);
@@ -733,6 +555,12 @@ function artistsCompatible(a, b) {
   return av.some(part => bv.includes(part));
 }
 
+function artistsCompatibleCredits(a, b) {
+  if (artistsCompatible(a, b)) return true;
+  const left = safeString(a).split(/\s*,\s*/).filter(Boolean);
+  const right = safeString(b).split(/\s*,\s*/).filter(Boolean);
+  return left.some(x => right.some(y => artistsCompatible(x, y)));
+}
 
 function groupIntoSessions(tracks) {
 
@@ -747,15 +575,13 @@ function groupIntoSessions(tracks) {
       (a, b) => a.timestamp - b.timestamp
     );
 
-  const active = new Map();
+  const active = [];
 
   const finished = [];
 
   for (const track of valid) {
 
-    const albumSessions = active.get(track.albumKey) || [];
-
-    let session = albumSessions
+    let session = active
       .filter(
         candidate => {
 
@@ -765,13 +591,15 @@ function groupIntoSessions(tracks) {
               candidate.lastTimestamp
             ) / 60000;
 
+          const sameReleaseGroup = !!track.releaseGroupMbid && track.releaseGroupMbid === candidate.releaseGroupMbid;
+          const sameRelease = !!track.releaseMbid && track.releaseMbid === candidate.releaseMbid;
+          const groupConflict = !!track.releaseGroupMbid && !!candidate.releaseGroupMbid && track.releaseGroupMbid !== candidate.releaseGroupMbid;
+          const releaseConflict = !!track.releaseMbid && !!candidate.releaseMbid && track.releaseMbid !== candidate.releaseMbid && !sameReleaseGroup;
+          const sameNamedAlbum = track.albumKey === candidate.albumKey && artistsCompatibleCredits(track.artist, candidate.artist);
           return (
             gap >= 0 &&
             gap <= CFG.maxSessionGapMinutes &&
-            artistsCompatible(
-              track.artist,
-              candidate.artist
-            )
+            (sameReleaseGroup || sameRelease || (!groupConflict && !releaseConflict && sameNamedAlbum))
           );
         }
       )
@@ -790,6 +618,8 @@ function groupIntoSessions(tracks) {
         artistKey: track.artistKey,
 
         albumKey: track.albumKey,
+        releaseMbid: track.releaseMbid || "",
+        releaseGroupMbid: track.releaseGroupMbid || "",
 
         tracks: [],
 
@@ -802,9 +632,7 @@ function groupIntoSessions(tracks) {
 
       session.tracks.push(track);
 
-      albumSessions.push(session);
-
-      active.set(track.albumKey, albumSessions);
+      active.push(session);
 
       continue;
     }
@@ -812,6 +640,8 @@ function groupIntoSessions(tracks) {
     session.tracks.push(track);
 
     session.lastTimestamp = track.timestamp;
+    session.releaseMbid ||= track.releaseMbid || "";
+    session.releaseGroupMbid ||= track.releaseGroupMbid || "";
 
     if (
       !session.imageUrl &&
@@ -822,13 +652,7 @@ function groupIntoSessions(tracks) {
     }
   }
 
-  for (const albumSessions of active.values()) {
-
-    for (const session of albumSessions) {
-
-      finished.push(session);
-    }
-  }
+  finished.push(...active);
 
   return finished.sort(
     (a, b) => a.firstTimestamp - b.firstTimestamp
@@ -908,6 +732,32 @@ function getCatalogArtists(page) {
   return [];
 }
 
+function catalogMbid(page, aliases) {
+  const wanted = new Set(aliases.map(value => String(value).toLowerCase().replace(/[^a-z0-9]/g, "")));
+  const sources = [page, page?.file?.frontmatter].filter(value => value && typeof value === "object");
+  for (const source of sources) {
+    for (const [key, value] of Object.entries(source)) {
+      if (!wanted.has(key.toLowerCase().replace(/[^a-z0-9]/g, ""))) continue;
+      const result = Array.isArray(value) ? value.map(safeString).find(Boolean) : safeString(value);
+      if (result) return result.replace(/^\[\[|\]\]$/g, "").trim().toLowerCase();
+    }
+  }
+  return "";
+}
+
+function getCatalogMusicBrainzIds(page) {
+  return {
+    releaseMbid: catalogMbid(page, [
+      "musicbrainz_release_id", "musicbrainz_release_mbid", "musicbrainz release id",
+      "musicbrainz release mbid", "musicbrainz_release", "release_mbid", "releaseMbid", "mb_releaseid"
+    ]),
+    releaseGroupMbid: catalogMbid(page, [
+      "musicbrainz_release_group_id", "musicbrainz_release_group_mbid", "musicbrainz release group id",
+      "musicbrainz release group mbid", "release_group_mbid", "releaseGroupMbid", "mb_releasegroupid"
+    ])
+  };
+}
+
 
 // V1.27 — arquivos internos que nunca contam como álbum catalogado:
 // qualquer nota com "(ignore)" no nome (ex.: template(ignore).md)
@@ -960,23 +810,31 @@ function getCatalogEntries() {
 
     let artists = getCatalogArtists(page);
 
+    // Dataview's page.title is often just the filename. When it uses the
+    // MediaDB "Album - Artist" convention, split it even though page.title
+    // is populated; otherwise the full filename never matches the album.
+    const fileName = safeString(page.file?.name);
+    const fileTitle = fileName.replace(/\.md$/i, "");
+    const separator = fileTitle.lastIndexOf(" - ");
+    if (separator > 0 && normalizeText(title) === normalizeText(fileTitle)) {
+      title = fileTitle.slice(0, separator).trim();
+    }
+
     if (
       !title ||
       !artists.length
     ) {
 
-      const fileName = safeString(page.file?.name);
+      const fallbackSeparator = fileTitle.lastIndexOf(" - ");
 
-      const separator = fileName.lastIndexOf(" - ");
+      if (fallbackSeparator > 0) {
 
-      if (separator > 0) {
-
-        const parsedTitle = fileName
-          .slice(0, separator)
+        const parsedTitle = fileTitle
+          .slice(0, fallbackSeparator)
           .trim();
 
-        const parsedArtist = fileName
-          .slice(separator + 3)
+        const parsedArtist = fileTitle
+          .slice(fallbackSeparator + 3)
           .trim();
 
         if (!title) {
@@ -989,16 +847,14 @@ function getCatalogEntries() {
       }
     }
 
-    if (
-      !title ||
-      !artists.length
-    ) {
+    const mbids = getCatalogMusicBrainzIds(page);
+    if ((!title || !artists.length) && !mbids.releaseMbid && !mbids.releaseGroupMbid) {
       continue;
     }
 
-    for (const artist of artists) {
+    for (const artist of (artists.length ? artists : [""])) {
 
-      if (!artist) {
+      if (!artist && !mbids.releaseMbid && !mbids.releaseGroupMbid) {
         continue;
       }
 
@@ -1013,6 +869,8 @@ function getCatalogEntries() {
         baseKey: albumKey(title),
 
         artistKey: artistKey(artist),
+        releaseMbid: mbids.releaseMbid,
+        releaseGroupMbid: mbids.releaseGroupMbid,
 
         path
       });
@@ -1029,20 +887,27 @@ function getCatalogEntries() {
 
 // V1.27 — mesma lógica de sempre, mas devolvendo a nota encontrada
 // (ou null). isAlbumCataloged() passa a ser um atalho para ela.
-function findCatalogedEntry(album, artist, catalog) {
+function findCatalogedEntry(album, artist, catalog, ids = {}) {
   const wantedBase = albumKey(album);
-  if (!wantedBase) return null;
+  const releaseMbid = safeString(ids.releaseMbid).toLowerCase();
+  const releaseGroupMbid = safeString(ids.releaseGroupMbid).toLowerCase();
+  if (!wantedBase && !releaseMbid && !releaseGroupMbid) return null;
   for (const entry of catalog) {
+    if (releaseMbid && entry.releaseMbid === releaseMbid) return entry;
+    if (releaseGroupMbid && entry.releaseGroupMbid === releaseGroupMbid) return entry;
+    if ((releaseMbid && entry.releaseMbid && entry.releaseMbid !== releaseMbid) ||
+        (releaseGroupMbid && entry.releaseGroupMbid && entry.releaseGroupMbid !== releaseGroupMbid)) continue;
+    if (!wantedBase) continue;
     if (entry.baseKey !== wantedBase) continue;
-    if (artistsCompatible(entry.artist, artist)) return entry;
+    if (artistsCompatibleCredits(entry.artist, artist)) return entry;
   }
   return null;
 }
 
 
-function isAlbumCataloged(album, artist, catalog) {
+function isAlbumCataloged(album, artist, catalog, ids = {}) {
 
-  return findCatalogedEntry(album, artist, catalog) !== null;
+  return findCatalogedEntry(album, artist, catalog, ids) !== null;
 }
 
 
@@ -1074,21 +939,28 @@ function sessionAlbumKey(session) {
 // FILA
 // ============================================================
 
-function queueContainsAlbum(album, artist) {
+function queueContainsAlbum(album, artist, targetState = state, ids = {}) {
 
   const key = albumKey(album);
-  return state.queue.some(item =>
-    albumKey(item.album) === key && artistsCompatible(item.artist, artist)
-  );
+  return targetState.queue.some(item => {
+    const groupConflict = ids.releaseGroupMbid && item.releaseGroupMbid && ids.releaseGroupMbid !== item.releaseGroupMbid;
+    const releaseConflict = ids.releaseMbid && item.releaseMbid && ids.releaseMbid !== item.releaseMbid;
+    if (groupConflict || releaseConflict) return false;
+    if (ids.releaseGroupMbid && item.releaseGroupMbid) return true;
+    if (ids.releaseMbid && item.releaseMbid) return true;
+    return albumKey(item.album) === key && artistsCompatibleCredits(item.artist, artist);
+  });
 }
 
 
-function addToQueue(session) {
+function addToQueue(session, targetState = state) {
 
   if (
     queueContainsAlbum(
       session.album,
-      session.artist
+      session.artist,
+      targetState,
+      {releaseMbid:session.releaseMbid,releaseGroupMbid:session.releaseGroupMbid}
     )
   ) {
     return false;
@@ -1099,6 +971,8 @@ function addToQueue(session) {
     id: `${session.artistKey}-${session.albumKey}-${Date.now()}`,
 
     sessionId: makeSessionId(session),
+    releaseMbid: session.releaseMbid || "",
+    releaseGroupMbid: session.releaseGroupMbid || "",
 
     album: session.album,
 
@@ -1121,7 +995,7 @@ function addToQueue(session) {
     addedAt: Date.now()
   };
 
-  state.queue.push(item);
+  targetState.queue.push(item);
 
   return true;
 }
@@ -1164,22 +1038,23 @@ function ignoreQueueItem(id) {
 // RECONCILIAÇÃO COM O CATÁLOGO
 // ============================================================
 
-function reconcileCatalog() {
+function reconcileCatalog(targetState = state) {
 
   const catalog = getCatalogEntries();
 
-  const before = state.queue.length;
+  const before = targetState.queue.length;
 
-  state.queue = state.queue.filter(
+  targetState.queue = targetState.queue.filter(
     item =>
       !isAlbumCataloged(
         item.album,
         item.artist,
-        catalog
+        catalog,
+        {releaseMbid:item.releaseMbid,releaseGroupMbid:item.releaseGroupMbid}
       )
   );
 
-  return before - state.queue.length;
+  return before - targetState.queue.length;
 }
 
 
@@ -1187,7 +1062,7 @@ function reconcileCatalog() {
 // PROCESSAMENTO DAS SESSÕES
 // ============================================================
 
-function processSessions(sessions) {
+function processSessions(sessions, targetState = state) {
 
   const catalog = getCatalogEntries();
 
@@ -1210,11 +1085,11 @@ function processSessions(sessions) {
 
     const sessionId = makeSessionId(session);
 
-    if (state.ignoredSessions.includes(sessionId)) {
+    if (targetState.ignoredSessions.includes(sessionId)) {
       continue;
     }
 
-    if (state.processedSessions.includes(sessionId)) {
+    if (targetState.processedSessions.includes(sessionId)) {
       continue;
     }
 
@@ -1222,11 +1097,12 @@ function processSessions(sessions) {
       isAlbumCataloged(
         session.album,
         session.artist,
-        catalog
+        catalog,
+        {releaseMbid:session.releaseMbid,releaseGroupMbid:session.releaseGroupMbid}
       )
     ) {
 
-      state.processedSessions.push(sessionId);
+      targetState.processedSessions.push(sessionId);
 
       continue;
     }
@@ -1234,21 +1110,23 @@ function processSessions(sessions) {
     if (
       !queueContainsAlbum(
         session.album,
-        session.artist
+        session.artist,
+        targetState,
+        {releaseMbid:session.releaseMbid,releaseGroupMbid:session.releaseGroupMbid}
       )
     ) {
 
-      if (addToQueue(session)) {
+      if (addToQueue(session, targetState)) {
         added++;
       }
     }
 
-    state.processedSessions.push(sessionId);
+    targetState.processedSessions.push(sessionId);
   }
 
-  if (state.processedSessions.length > 1000) {
+  if (targetState.processedSessions.length > 1000) {
 
-    state.processedSessions = state.processedSessions.slice(-1000);
+    targetState.processedSessions = targetState.processedSessions.slice(-1000);
   }
 
   return {
@@ -1290,7 +1168,8 @@ function buildCatalogedSessionView(sessions) {
     const entry = findCatalogedEntry(
       session.album,
       session.artist,
-      catalog
+      catalog,
+      {releaseMbid:session.releaseMbid,releaseGroupMbid:session.releaseGroupMbid}
     );
 
     if (!entry) {
@@ -1336,84 +1215,66 @@ async function poll() {
   pollInProgress = true;
   const generation = pollGeneration;
   try {
-
-    state.diagnostics.lastApiStatus = "Consultando Last.fm...";
-
+    state.diagnostics.lastApiStatus = "Consultando ListenBrainz...";
     state.diagnostics.lastApiMessage = "";
-
     render();
-
-    const tracks = await fetchRecentTracks();
+    const fetched = await fetchRecentTracks(state.listenBrainzCursorTs, state.listenBrainzListenIds || []);
     if (generation !== pollGeneration) return false;
 
-    state.diagnostics.lastFetchAt = Date.now();
-
-    state.diagnostics.lastFetchCount = tracks.length;
-
+    // Deep isolated transaction: no nested arrays/objects are shared with confirmed state.
+    const work = structuredClone(state);
+    const musicBrainzDiagnostics = [];
+    const tracks = await enrichListenBrainzTracks(fetched.tracks, musicBrainzDiagnostics);
+    work.diagnostics.lastFetchAt = Date.now();
+    work.diagnostics.lastFetchCount = tracks.length;
     if (tracks.length) {
-
       const last = tracks[tracks.length - 1];
-
-      state.diagnostics.lastTrack = last.track;
-
-      state.diagnostics.lastAlbum = last.album;
-
-      state.diagnostics.lastArtist = last.artist;
-
+      work.diagnostics.lastTrack = last.track;
+      work.diagnostics.lastAlbum = last.album;
+      work.diagnostics.lastArtist = last.artist;
     } else {
-
-      state.diagnostics.lastTrack = "";
-
-      state.diagnostics.lastAlbum = "";
-
-      state.diagnostics.lastArtist = "";
+      work.diagnostics.lastTrack = "";
+      work.diagnostics.lastAlbum = "";
+      work.diagnostics.lastArtist = "";
     }
-
-    state.diagnostics.lastApiStatus = "OK";
-
-    state.diagnostics.lastApiMessage = `${tracks.length} scrobbles encontrados`;
+    work.diagnostics.lastApiStatus = "OK";
+    work.diagnostics.musicBrainzMessage = musicBrainzDiagnostics.join(" · ");
+    work.diagnostics.lastApiMessage = `${tracks.length} listens encontrados${musicBrainzDiagnostics.length ? ` · ${musicBrainzDiagnostics.join(" · ")}` : ""}`;
 
     const sessions = groupIntoSessions(tracks);
-
-    state.diagnostics.lastSessionCount = sessions.length;
-
-    // V1.27 — sessões de álbuns já catalogados (só visualização)
-    catalogedSessions = buildCatalogedSessionView(sessions);
+    work.diagnostics.lastSessionCount = sessions.length;
+    const nextCatalogedSessions = buildCatalogedSessionView(sessions);
+    const result = processSessions(sessions, work);
+    work.diagnostics.lastEligibleSessionCount = result.eligible;
+    work.diagnostics.lastNewSessionCount = result.added;
+    reconcileCatalog(work);
+    const processedMaxSeconds = tracks.reduce((max, track) => Math.max(max, track.timestamp / 1000), 0);
+    if (processedMaxSeconds > 0) work.listenBrainzCursorTs = Math.max(work.listenBrainzCursorTs || 0, processedMaxSeconds * 1000);
+    const processedListenIds = tracks.map(track => track.listenId);
+    const ids = new Set([...(work.listenBrainzListenIds || []), ...processedListenIds]);
+    work.listenBrainzListenIds = [...ids].slice(-5000);
+    work.lastPollAt = Date.now();
+    work.initialized = true;
+    work.running = state.running;
+    if (generation !== pollGeneration) return false;
+    saveState(work); // Throws on quota/security errors; only then is the transaction committed.
+    if (generation !== pollGeneration) return false;
+    state = work;
+    catalogedSessions = nextCatalogedSessions;
     catalogedViewReady = true;
-
-    const result = processSessions(sessions);
-
-    state.diagnostics.lastEligibleSessionCount = result.eligible;
-
-    state.diagnostics.lastNewSessionCount = result.added;
-
-    reconcileCatalog();
-
-    state.lastPollAt = Date.now();
-
-    state.initialized = true;
-
-    saveState();
     render();
-
+    return true;
   } catch (error) {
     if (generation !== pollGeneration) return false;
-    console.error("Monitor V1.29:", error);
-
+    console.error("Monitor ListenBrainz:", error?.message || String(error));
     state.diagnostics.lastApiStatus = "ERRO";
-
     state.diagnostics.lastApiMessage = error?.message || String(error);
-
-    state.lastPollAt = Date.now();
-
-    saveState();
     render();
+    return false;
   } finally {
     pollInProgress = false;
   }
-  return true;
 }
-
 
 // ============================================================
 // MEDIADB
@@ -1671,21 +1532,10 @@ const container = dv.container;
 container.innerHTML = "";
 
 
-function saveState() {
-
-  try {
-
-    localStorage.setItem(
-      CFG.stateKey,
-      JSON.stringify(state)
-    );
-
-  } catch (e) {
-
-    console.error("Erro salvando estado:", e);
-  }
+function saveState(nextState = state) {
+  localStorage.setItem(CFG.stateKey, JSON.stringify(nextState));
+  return true;
 }
-
 
 // V1.27 — lista de sessões de álbuns catalogados (só visualização)
 function renderCatalogedSessions(section) {
@@ -1696,7 +1546,7 @@ function renderCatalogedSessions(section) {
 
     waiting.createDiv({
       cls: "mm-empty-title",
-      text: "Aguardando a primeira consulta ao Last.fm"
+      text: "Aguardando a primeira consulta ao ListenBrainz"
     });
 
     waiting.createDiv({
@@ -1736,6 +1586,7 @@ function renderCatalogedSessions(section) {
 
       const img = card.createEl("img", { cls: "mm-cover" });
 
+      img.onerror = () => handleCoverImageError(img);
       img.src = item.imageUrl;
 
       img.alt = item.album;
@@ -2064,7 +1915,7 @@ function render() {
     text:
       state.diagnostics.lastApiStatus === "OK"
         ? state.diagnostics.lastApiMessage ||
-          "Last.fm conectado"
+          "ListenBrainz conectado"
         : state.diagnostics.lastApiStatus
   });
 
@@ -2098,7 +1949,9 @@ function render() {
   }
 
 
-  addStat("Last.fm", state.diagnostics.lastApiStatus);
+  addStat("ListenBrainz", state.diagnostics.lastApiStatus);
+
+  addStat("MusicBrainz / capas", state.diagnostics.musicBrainzMessage);
 
   addStat("Scrobbles lidos", state.diagnostics.lastFetchCount);
 
@@ -2147,7 +2000,7 @@ function render() {
 
     error.createDiv({
       cls: "mm-error-title",
-      text: "Last.fm retornou um erro"
+      text: "ListenBrainz retornou um erro"
     });
 
     error.createDiv({
@@ -2252,6 +2105,7 @@ function render() {
 
         const img = card.createEl("img", { cls: "mm-cover" });
 
+        img.onerror = () => handleCoverImageError(img);
         img.src = item.imageUrl;
 
         img.alt = item.album;
@@ -2529,6 +2383,8 @@ function createController() {
     state.ignoredSessions = fresh.ignoredSessions;
 
     state.lastPollAt = null;
+    state.listenBrainzCursorTs = null;
+    state.listenBrainzListenIds = [];
 
     state.diagnostics = fresh.diagnostics;
 
@@ -2602,15 +2458,15 @@ render();
 // AUTO START
 // ============================================================
 
-if (hasLastFmCredentials()) {
+if (CFG.listenBrainzUser) {
 
   await controller.start();
 
 } else {
 
-  state.diagnostics.lastApiStatus = "Last.fm não configurado";
+  state.diagnostics.lastApiStatus = "ListenBrainz não configurado";
 
-  state.diagnostics.lastApiMessage = monitorConfigError || "Configure o Last.fm no Instalador Musical.";
+  state.diagnostics.lastApiMessage = monitorConfigError || "Habilite ListenBrainz e configure o usuário nas Configurações.";
 
   saveState();
   render();

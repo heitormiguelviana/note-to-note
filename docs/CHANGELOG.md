@@ -1,3 +1,12 @@
+# Note to Note — v1.3.2
+
+## Infraestrutura compartilhada MusicBrainz
+
+- Distribui o serviço MusicBrainz como recurso oficial do manifesto e o sincroniza automaticamente com as atualizações dos módulos.
+- Armazena o código compartilhado no armazenamento local, sem criar arquivo adicional no cofre ou duplicar sua implementação nos módulos.
+- O Monitor carrega a API compartilhada antes do enriquecimento por MusicBrainz e Cover Art Archive.
+- Atualiza a Central de Configurações para 2.7.0 e o Monitor para 1.32.0.
+
 # Note to Note — v1.3.1
 
 ## Roleta Musical 1.3.0

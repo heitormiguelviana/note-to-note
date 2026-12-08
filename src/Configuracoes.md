@@ -1,5 +1,5 @@
 ```dataviewjs
-// MUSICAL — CENTRAL DE CONFIGURAÇÕES V2.6.0 | NOTA ÚNICA
+// MUSICAL — CENTRAL DE CONFIGURAÇÕES V2.7.0 | NOTA ÚNICA
 // Requer Dataview com consultas JavaScript habilitadas.
 const A = dv.app, V = A.vault, R = dv.container;
 const PATH = "Musicas/Sistema/Configuracoes.json";
@@ -8,7 +8,7 @@ const REDIRECT = "obsidian://spotify/auth";
 const defaults = {
   schemaVersion: 1,
   paths: {musicRoot:"Musicas",central:"Musicas/Central",feedback:"Musicas/Central/Feedback.md"},
-  lastfm: {username:"",apiKey:""},
+  listenbrainz: {enabled:true,username:"heitordasbatatas",token:""},
   integrations: {spotifyEnabled:true,mediaDbEnabled:true},
   preferences: {language:"pt-BR"}
 };
@@ -173,11 +173,13 @@ async function backup(id){
 let cfg=structuredClone(defaults),loadError="";
 try{
  const old=await readConfig();
- if(old)cfg={...defaults,...old,
+ if(old){
+  cfg={...defaults,...old,
   paths:{...defaults.paths,...old.paths},
-  lastfm:{...defaults.lastfm,...old.lastfm},
+  listenbrainz:{...defaults.listenbrainz,...old.listenbrainz},
   integrations:{...defaults.integrations,...old.integrations},
   preferences:{...defaults.preferences,...old.preferences}};
+ }
 }catch(e){loadError=e.message;}
 // Moldura visual: a lógica de atualização, credenciais, plugins e migração é preservada.
 const shell=E("div",R,null,"mc-shell");
@@ -232,23 +234,11 @@ const info=note(shell,loadError?"Falha ao carregar configuração: "+loadError:"
 info.classList.add("mc-status");
 function message(s,error=false){info.textContent=s;info.style.color=error?"var(--color-red)":"var(--text-muted)";}
 // CONTAS
-const lf=card(pages.Contas,"Last.fm");
-E("div",lf,"Crie uma chave para consultar suas audições.","mc-muted");
-link(lf,"Criar API Key no Last.fm","https://www.last.fm/api/account/create");
-const lfg=grid(lf),lfUser=field(lfg,"Nome de usuário",cfg.lastfm.username),lfKey=field(lfg,"API Key",cfg.lastfm.apiKey,true);
-const lfStatus=note(lf,"Conexão não testada.");
-btn(actions(lf),"Testar Last.fm",async()=>{
- const user=lfUser.value.trim(),key=lfKey.value.trim();
- if(!user||!/^[a-f0-9]{32}$/i.test(key))throw Error("Informe usuário e API Key de 32 caracteres.");
- const url="https://ws.audioscrobbler.com/2.0/?method=user.getinfo&format=json&user="+encodeURIComponent(user)+"&api_key="+encodeURIComponent(key);
- const http = typeof requestUrl === "function" ? requestUrl : (typeof require === "function" ? require("obsidian").requestUrl : null);
- if(!http)throw Error("A API requestUrl do Obsidian não está disponível neste ambiente.");
- const response=await http({url,method:"GET",throw:false});
- const data=response.json||JSON.parse(response.text);
- if(data.error||!data.user)throw Error(data.message||"Não foi possível validar o Last.fm.");
- lfStatus.textContent="✓ Conectado: "+data.user.name+" • Scrobbles: "+(data.user.playcount||"—");
- message("Conexão Last.fm validada.");
-},true);
+const lb=card(pages.Contas,"ListenBrainz");
+E("div",lb,"Configure o perfil público. O token é opcional e será mantido ao desativar a integração.","mc-muted");
+const lbEnabled=check(lb,"Habilitar integração ListenBrainz",cfg.listenbrainz.enabled);
+const lbg=grid(lb),lbUser=field(lbg,"Nome de usuário",cfg.listenbrainz.username),lbToken=field(lbg,"Token opcional (vazio: manter atual)","",true);
+note(lb,"O token não é exibido após salvar. Para atualizar, informe um novo token; deixe vazio para preservar o atual.");
 const sp=card(pages.Contas,"Spotify API");
 E("div",sp,"Crie uma aplicação no Spotify Developer Dashboard e configure suas credenciais no plugin Spotify API.","mc-muted");
 link(sp,"Abrir Spotify Developer Dashboard","https://developer.spotify.com/dashboard");
@@ -314,10 +304,9 @@ function values(){
  const root=norm(rootInput.value),central=norm(centralInput.value),feedback=norm(feedbackInput.value);
  if(!central.startsWith(root+"/"))throw Error("A Central deve ficar dentro da pasta de músicas.");
  if(!feedback.startsWith(central+"/")||!feedback.endsWith(".md"))throw Error("O feedback deve ser um .md dentro da Central.");
- const key=lfKey.value.trim();if(key&&!/^[a-f0-9]{32}$/i.test(key))throw Error("API Key Last.fm inválida.");
  return {...cfg,schemaVersion:1,
   paths:{...cfg.paths,musicRoot:root,central,feedback},
-  lastfm:{...cfg.lastfm,username:lfUser.value.trim(),apiKey:key},
+  listenbrainz:{...cfg.listenbrainz,enabled:lbEnabled.checked,username:lbUser.value.trim(),token:lbToken.value.trim()||cfg.listenbrainz.token},
   integrations:{...cfg.integrations,spotifyEnabled:spEnabled.checked,mediaDbEnabled:mediaEnabled.checked}};
 }
 btn(actions(save),"Salvar Configuracoes.json",async()=>{
@@ -503,9 +492,11 @@ const ntnAllowed={
 const ntnLegacyDestinations=Object.fromEntries(Object.entries(ntnAllowed).map(([id,path])=>
  [id,id==="configuracoes"?path:"Musicas/Sistema/"+path]));
 const ntnSources={configuracoes:"Configuracoes.md",diario:"Diario.Musical.md",central:"Central.md",relatorio:"Relatorio.md",roleta:"Roleta.md",monitor:"Monitor.md"};
+const ntnMusicBrainzSourceKey="ntn-musicbrainz-source-v1";
+const ntnSharedAssetContract={musicbrainz:{source:"MusicBrainz.js",storageKey:ntnMusicBrainzSourceKey}};
 const ntnPage=pages["Note to Note"];
 const ntnIntro=card(ntnPage,"Instalação e atualizações");
-E("div",ntnIntro,"Gerencie os seis módulos pela última release estável do GitHub. Os nomes das notas no Obsidian são preservados. Nenhuma atualização é automática.","mc-muted");
+E("div",ntnIntro,"Gerencie os seis módulos pela última release estável do GitHub. O serviço MusicBrainz compartilhado é validado e atualizado junto com os módulos, sem arquivo adicional no cofre.","mc-muted");
 const ntnActions=actions(ntnIntro);
 const ntnStatus=note(ntnIntro,"Clique em Verificar atualizações para consultar o GitHub.");
 const ntnList=E("div",ntnPage);
@@ -554,7 +545,17 @@ async function ntnRemote(){
   modules.push({c:{...c,destination:ntnAllowed[c.id]},asset});
  }
  if(ids.size!==Object.keys(ntnAllowed).length)throw Error("O manifesto não contém todos os seis módulos.");
- return {release,modules};
+ const sharedAssets=[];
+ for(const assetInfo of (manifest.sharedAssets||[])){
+  const contract=ntnSharedAssetContract[assetInfo.id];
+  if(!contract||assetInfo.source!==contract.source||sharedAssets.some(x=>x.c.id===assetInfo.id)||!ntnValidHash(assetInfo.sha256)||
+     !Number.isSafeInteger(assetInfo.sizeBytes)||assetInfo.sizeBytes<1||assetInfo.sizeBytes>100000||
+     typeof assetInfo.version!=="string"||!/^[0-9]+(?:\.[0-9]+){1,2}$/.test(assetInfo.version))throw Error("Recurso compartilhado inválido.");
+  const asset=ntnAsset(release,assetInfo.source);
+  if(!asset||asset.size!==assetInfo.sizeBytes)throw Error("Anexo compartilhado ausente ou com tamanho divergente: "+assetInfo.source);
+  sharedAssets.push({c:assetInfo,asset,storageKey:contract.storageKey});
+ }
+ return {release,modules,sharedAssets};
 }
 async function ntnState(){
  try{if(!await V.adapter.exists(ntnStatePath))return {};
@@ -587,7 +588,7 @@ async function ntnRefresh(){
  const state=await ntnState();
  const rows=[];
  for(const item of remote.modules)rows.push({...item,local:await ntnLocal(item,state)});
- ntnRelease={tag:remote.release.tag_name,rows};
+ ntnRelease={tag:remote.release.tag_name,rows,sharedAssets:remote.sharedAssets};
  ntnList.replaceChildren();ntnRows=[];
  for(const row of rows){
   const panel=card(ntnList,row.c.name+" · v"+row.c.version);
@@ -600,7 +601,7 @@ async function ntnRefresh(){
   if(row.local.status==="Atualizado")b.disabled=true;
   ntnRows.push({row,button:b,stateLabel});
  }
- ntnSay("Release "+remote.release.tag_name+" verificada. Selecione um módulo ou use Instalar / atualizar todos.");
+ ntnSay("Release "+remote.release.tag_name+" verificada. O serviço MusicBrainz será sincronizado automaticamente ao instalar ou atualizar módulos.");
 }
 async function ntnBackup(path){
  await mkdir(ntnBackupDir);
@@ -633,8 +634,14 @@ async function ntnInstall(ids){
    if(local.status==="Atualizado")continue;
    pending.push({...item,local});
   }
-  if(!pending.length){ntnSay("Todos os módulos selecionados já estão atualizados.");return;}
-  const summary=pending.map(x=>"• "+x.c.name+" — "+(x.local.exists?"substituir com backup":"instalar")).join("\n");
+  let sharedPending=[];
+  for(const shared of fresh.sharedAssets){
+   const current=localStorage.getItem(shared.storageKey)||"";
+   const currentHash=current?await ntnHash(new TextEncoder().encode(current)):"";
+   if(currentHash.toLowerCase()!==shared.c.sha256.toLowerCase())sharedPending.push(shared);
+  }
+  if(!pending.length&&!sharedPending.length){ntnSay("Módulos e serviço compartilhado já estão atualizados.");return;}
+  const summary=[...pending.map(x=>"• "+x.c.name+" — "+(x.local.exists?"substituir com backup":"instalar")),...sharedPending.map(x=>"• Serviço compartilhado MusicBrainz — atualizar")].join("\n");
   if(!window.confirm("Note to Note — confirmar alterações:\n\n"+summary+"\n\nAs configurações pessoais e os álbuns não serão alterados.")){
    ntnSay("Operação cancelada. Nenhum módulo foi modificado.");return;
   }
@@ -646,6 +653,18 @@ async function ntnInstall(ids){
    if(bytes.byteLength!==item.c.sizeBytes||await ntnHash(bytes)!==item.c.sha256.toLowerCase())throw Error("Verificação de integridade falhou: "+item.c.name);
    item.content=new TextDecoder("utf-8",{fatal:true}).decode(bytes);
    if(!item.content.trimStart().startsWith("```dataviewjs"))throw Error("Formato inesperado em "+item.c.name);
+  }
+  for(const shared of sharedPending){
+   ntnSay("Baixando e validando serviço compartilhado MusicBrainz...");
+   const response=await ntnGet(shared.asset.browser_download_url,"application/octet-stream");
+   const bytes=ntnBytes(response);
+   if(bytes.byteLength!==shared.c.sizeBytes||await ntnHash(bytes)!==shared.c.sha256.toLowerCase())throw Error("Verificação de integridade falhou: serviço MusicBrainz.");
+   const content=new TextDecoder("utf-8",{fatal:true}).decode(bytes);
+   new Function(content); // Compile the source before changing persistent storage.
+   localStorage.setItem(shared.storageKey,content);
+   if(localStorage.getItem(shared.storageKey)!==content)throw Error("Falha ao gravar serviço compartilhado no armazenamento local.");
+   const requestApi=typeof requestUrl==="function"?requestUrl:(typeof window!=="undefined"?window.requestUrl:null);
+   new Function("requestUrl",content)(requestApi); // Initialize shared API before dependent modules run.
   }
   const completed=[],failures=[];
   for(const item of pending){
@@ -671,7 +690,7 @@ async function ntnInstall(ids){
    }
   }
   if(failures.length)ntnSay("Concluídos: "+completed.length+". Falha: "+failures.join("; ")+". Confira os backups antes de tentar novamente.",true);
-  else ntnSay("✓ "+completed.length+" módulo(s) instalado(s)/atualizado(s). "+completed.join("; "));
+  else ntnSay("✓ "+completed.length+" módulo(s) instalado(s)/atualizado(s) e serviço compartilhado MusicBrainz sincronizado.");
   // Se o próprio configurador foi atualizado, a nota pode recarregar. Reabra-a para ver o novo gerenciador.
   if(!pending.some(x=>x.c.id==="configuracoes"))await ntnRefresh();
  }catch(e){ntnSay("Erro: "+(e?.message||e),true);console.error("Note to Note Manager",e);}
