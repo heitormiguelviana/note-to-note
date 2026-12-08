@@ -5,7 +5,7 @@ const source=fs.readFileSync('src/MusicBrainz.js','utf8');
 const store=new Map(); let calls=[]; let callTimes=[]; let fakeNow=10000;
 const localStorage={getItem:k=>store.get(k)||null,setItem:(k,v)=>store.set(k,String(v))};
 const ctx={localStorage,URL,Date:{now:()=>fakeNow},setTimeout:(fn,ms)=>{fakeNow+=ms;fn();return 0;},requestUrl:async o=>{
- calls.push(o); const u=new URL(o.url); let json={};
+ calls.push(o); callTimes.push(fakeNow); const u=new URL(o.url); let json={};
  if(u.hostname==='coverartarchive.org') json={images:[{front:true,approved:true,image:'https://img/front.jpg',thumbnails:{large:'https://img/large.jpg'}}]};
  else if(u.pathname.endsWith('/release')) json={releases:[{id:'11111111-1111-1111-1111-111111111111',title:'The Off-Season','artist-credit':[{name:'J. Cole'},{name:'Bas'}]}]};
  else if(u.pathname.endsWith('/release-group')) json={'release-groups':[{id:'22222222-2222-2222-2222-222222222222',title:'The Off-Season','artist-credit':[{name:'J. Cole'}]}]};
@@ -38,32 +38,31 @@ vm.createContext(ctx); vm.runInContext(source,ctx);
  const asset=manifest.sharedAssets.find(x=>x.id==='musicbrainz');
  assert.ok(asset);assert.equal(asset.source,'MusicBrainz.js');assert.equal(asset.storageKey,'ntn-musicbrainz-source-v1');
  assert.equal(asset.sha256,require('node:crypto').createHash('sha256').update(source).digest('hex'));
+ assert.equal(asset.version,mb.version);
  const config=fs.readFileSync('src/Configuracoes.md','utf8');
  assert.doesNotMatch(config,/NoteToNote-MusicBrainz\.js|Instalar \/ atualizar camada MusicBrainz|musicBrainzServiceB64/);
  assert.match(config,/localStorage\.setItem\(shared\.storageKey,content\)/);
  const monitor=fs.readFileSync('src/Monitor.md','utf8');
  assert.match(monitor,/localStorage\.getItem\(MUSICBRAINZ_SOURCE_KEY\)/);
  assert.doesNotMatch(monitor,/NoteToNote-MusicBrainz\.js/);
- assert.match(monitor,/enrichListenBrainzTracks\(fetched\.tracks, musicBrainzDiagnostics\)/);
- assert.match(monitor,/track\.releaseMbid \|\| track\.releaseGroupMbid \|\|/);
- assert.match(monitor,/entry\.releaseGroupMbid === releaseGroupMbid/);
- const start=monitor.indexOf('function artistVariants(value)'); const end=monitor.indexOf('function groupIntoSessions(tracks)',start);
- const helpers=new Function('safeString','normalizeText',monitor.slice(start,end)+';return {artistsCompatibleCredits};') (v=>String(v||'').trim(),v=>String(v||'').toLowerCase().replace(/[^a-z0-9]+/g,' ').trim());
- assert.equal(helpers.artistsCompatibleCredits('J. Cole, Bas','J. Cole'),true);
- assert.match(monitor,/function artistsCompatibleCredits/);
- assert.match(monitor,/state\.queue.*releaseGroupMbid/s);
- const catalogStart=monitor.indexOf('function findCatalogedEntry('); const catalogEnd=monitor.indexOf('// ============================================================\n// IDENTIFICAÇÃO DE SESSÃO',catalogStart);
- const catalogFns=new Function('albumKey','safeString','artistsCompatibleCredits',monitor.slice(catalogStart,catalogEnd)+';return {findCatalogedEntry,isAlbumCataloged};') (v=>String(v||'').toLowerCase(),v=>String(v||'').trim(),helpers.artistsCompatibleCredits);
- const mbidEntry={baseKey:'different title',artist:'J. Cole',releaseMbid:'r1',releaseGroupMbid:'g1'};
- assert.equal(catalogFns.findCatalogedEntry('Album','J. Cole',[mbidEntry],{releaseGroupMbid:'g1'}),mbidEntry);
- const legacyEntry={baseKey:'album',artist:'J. Cole, Bas'};
- assert.equal(catalogFns.isAlbumCataloged('Album','J. Cole',[legacyEntry]),true);
+ const callsBeforeKnownRelease=calls.length;
+ const resolved=await ctx.NoteToNoteMusicBrainz.resolveListen({
+   recordingMbid:'bad-recording-mbid',releaseMbid:'11111111-1111-1111-1111-111111111111'
+ });
+ assert.equal(resolved.album.releaseGroupMbid,'22222222-2222-2222-2222-222222222222');
+ assert.ok(calls.slice(callsBeforeKnownRelease).every(item=>!item.url.includes('/recording/')));
+ assert.equal(mb.matchRelease([{...rel[0],'artist-credit':[{name:'Other'},{name:'J. Cole'}]}],'The Off-Season','J. Cole').match,'probable');
+ const groupArt=await mb.coverArt('22222222-2222-2222-2222-222222222222','release-group');
+ assert.equal(groupArt.available,true);
+ assert.ok(calls.some(item=>item.url.includes('/release-group/222')));
+ assert.equal(mb.identifyAlbum({id:'group','primary-type':'Album',releases:[{id:'an-arbitrary-release'}]}).coverArtReleaseMbid,'');
 
  // API outages do not create definitive cache entries; a missing CAA image is a normal result.
- let failingNow=50000; const failingStore=new Map(); const failures=[];
+ let failingNow=50000; let coverAppeared=false; const failingStore=new Map(); const failures=[];
  const failingCtx={localStorage:{getItem:k=>failingStore.get(k)||null,setItem:(k,v)=>failingStore.set(k,String(v))},URL,
    Date:{now:()=>failingNow},setTimeout:(fn,ms)=>{failingNow+=ms;fn();return 0;},
-   requestUrl:async({url})=>{failures.push(url);if(url.includes('77777777-7777-7777-7777-777777777777'))return {status:200,json:{images:[{front:false,approved:true,image:'https://img/back.jpg'}]}};return url.includes('coverartarchive.org')?{status:404,json:{}}:{status:503,json:{error:'unavailable'}};}};
+   requestUrl:async({url})=>{failures.push(url);if(url.includes('77777777-7777-7777-7777-777777777777'))return {status:200,json:{images:[{front:false,approved:true,image:'https://img/back.jpg'}]}};if(url.includes('coverartarchive.org')&&coverAppeared)return {status:200,json:{images:[{front:true,thumbnails:{'250':'https://img/new.jpg'}}]}};
+     return url.includes('coverartarchive.org')?{status:404,json:{}}:{status:503,json:{error:'unavailable'}};}};
  vm.createContext(failingCtx);vm.runInContext(source,failingCtx);
  await assert.rejects(failingCtx.NoteToNoteMusicBrainz.searchArtists('Unavailable'),/HTTP 503/);
  assert.equal(failingStore.has('ntn-musicbrainz-cache-v1'),false);
@@ -72,6 +71,13 @@ vm.createContext(ctx); vm.runInContext(source,ctx);
  assert.ok(failingStore.has('ntn-musicbrainz-cache-v1'), 'CAA 404 is cached as an unavailable cover, not as API metadata');
  const backOnly=await failingCtx.NoteToNoteMusicBrainz.coverArt('77777777-7777-7777-7777-777777777777');
  assert.equal(backOnly.available,false);
+ const missingId='66666666-6666-6666-6666-666666666666';
+ const requestsBeforeRetry=failures.length;
+ coverAppeared=true;
+ assert.equal((await failingCtx.NoteToNoteMusicBrainz.coverArt(missingId)).available,false);
+ assert.equal(failures.length,requestsBeforeRetry);
+ failingNow+=16*60*1000;
+ assert.equal((await failingCtx.NoteToNoteMusicBrainz.coverArt(missingId)).front.thumbnails['250'],'https://img/new.jpg');
  await assert.rejects(failingCtx.NoteToNoteMusicBrainz.coverArt('not-an-mbid'),/MBID de lançamento inválido/);
  console.log('shared MusicBrainz layer scenarios: ok');
 })().catch(error=>{console.error(error);process.exitCode=1;});

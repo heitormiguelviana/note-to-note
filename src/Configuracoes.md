@@ -8,7 +8,7 @@ const REDIRECT = "obsidian://spotify/auth";
 const defaults = {
   schemaVersion: 1,
   paths: {musicRoot:"Musicas",central:"Musicas/Central",feedback:"Musicas/Central/Feedback.md"},
-  listenbrainz: {enabled:true,username:"heitordasbatatas",token:""},
+  listenbrainz: {enabled:false,username:"",token:""},
   integrations: {spotifyEnabled:true,mediaDbEnabled:true},
   preferences: {language:"pt-BR"}
 };
@@ -153,6 +153,38 @@ async function mkdir(p){
   if(!f)await V.createFolder(acc);
  }
 }
+function configHttp(){
+ const http=typeof requestUrl==="function"?requestUrl:
+  (typeof window!=="undefined"&&typeof window.requestUrl==="function"?window.requestUrl:
+   (typeof require==="function"?require("obsidian").requestUrl:null));
+ if(typeof http!=="function")throw Error("requestUrl indisponível no Obsidian.");
+ return http;
+}
+function musicBrainzIsNewer(current,target){
+ const installed=String(current).split(".").map(Number);
+ const remote=String(target).split(".").map(Number);
+ for(let i=0;i<3;i++){
+  const a=installed[i]||0,b=remote[i]||0;
+  if(a!==b)return a>b;
+ }
+ return false;
+}
+function initializeMusicBrainz(source){
+ const previous=globalThis.NoteToNoteMusicBrainz;
+ try{
+  new Function("requestUrl",source)(configHttp());
+  const service=globalThis.NoteToNoteMusicBrainz;
+  if(!service?.version||typeof service.resolveListen!=="function"||typeof service.coverArt!=="function")
+   throw Error("Serviço MusicBrainz incompatível.");
+  musicBrainzLoadError="";
+  return service;
+ }catch(error){globalThis.NoteToNoteMusicBrainz=previous;throw error;}
+}
+let musicBrainzLoadError="";
+try{
+ const source=localStorage.getItem("ntn-musicbrainz-source-v1");
+ if(source)initializeMusicBrainz(source);
+}catch(error){musicBrainzLoadError=error.message;}
 async function readConfig(){
  const f=V.getAbstractFileByPath(PATH);if(!f)return null;
  const c=JSON.parse(await V.read(f));
@@ -188,7 +220,7 @@ const heroText=E("div",hero);
 E("div",heroText,"NOTE TO NOTE / SISTEMA","mc-eyebrow");
 E("h2",heroText,"Configurações");
 E("div",heroText,"Integrações, módulos, atualizações e manutenção do acervo.","mc-hero-sub");
-E("div",hero,"V2.6.0","mc-version");
+E("div",hero,"V2.7.0","mc-version");
 // Persiste a aba selecionada quando o Dataview reexecuta a nota.
 const mcUiKey="ntn-config-ui:"+V.getName();
 const mcUi=globalThis[mcUiKey]??={tab:"Note to Note"};
@@ -239,31 +271,86 @@ E("div",lb,"Configure o perfil público. O token é opcional e será mantido ao 
 const lbEnabled=check(lb,"Habilitar integração ListenBrainz",cfg.listenbrainz.enabled);
 const lbg=grid(lb),lbUser=field(lbg,"Nome de usuário",cfg.listenbrainz.username),lbToken=field(lbg,"Token opcional (vazio: manter atual)","",true);
 note(lb,"O token não é exibido após salvar. Para atualizar, informe um novo token; deixe vazio para preservar o atual.");
-const sp=card(pages.Contas,"Spotify API");
-E("div",sp,"Crie uma aplicação no Spotify Developer Dashboard e configure suas credenciais no plugin Spotify API.","mc-muted");
-link(sp,"Abrir Spotify Developer Dashboard","https://developer.spotify.com/dashboard");
-note(sp,"Em sua aplicação, abra Settings → Redirect URIs, cadastre a URL abaixo e salve. Ela deve ser idêntica à utilizada pelo plugin.");
-const redirect=E("code",sp,REDIRECT);redirect.style.display="block";redirect.style.margin="10px 0";
-btn(actions(sp),"Copiar Redirect URI",async()=>{
- try{await navigator.clipboard.writeText(REDIRECT);}
- catch(e){throw Error("Selecione e copie manualmente: "+REDIRECT);}
- message("Redirect URI copiada.");
+const lbRemoveToken=check(lb,"Remover token salvo ao salvar configurações",false);
+btn(actions(lb),"Testar perfil ListenBrainz",async()=>{
+ const user=lbUser.value.trim();
+ if(!user)throw Error("Informe o nome de usuário ListenBrainz.");
+ const response=await configHttp()({url:"https://api.listenbrainz.org/1/user/"+encodeURIComponent(user)+"/listens?count=1",method:"GET",throw:false,headers:{"User-Agent":"NoteToNote/2.7 (Obsidian)","Accept":"application/json"}});
+ if(response.status<200||response.status>=300)throw Error("ListenBrainz HTTP "+response.status);
+ let data;
+ try{data=response.json||JSON.parse(response.text);}catch(_){throw Error("ListenBrainz retornou uma resposta inválida.");}
+ if(!Array.isArray(data?.payload?.listens))throw Error("Resposta do ListenBrainz sem histórico válido.");
+ message("Perfil público acessível. O teste não valida o token opcional.");
 });
-const spStatus=note(sp,"Verificando plugin...");
-const spg=grid(sp),spId=field(spg,"Client ID (vazio: manter atual)"),spSecret=field(spg,"Client Secret (vazio: manter atual)","",true);
+const sp=card(pages.Contas,"Spotify");
+const spStatus=note(sp,"Verificando conexão...");
+const spa=actions(sp);
+const spSetup=E("details",sp);
+const spSummary=E("summary",spSetup,"Configurar ou trocar conta");
+E("div",spSetup,"Crie uma aplicação e informe suas credenciais. Depois, conecte sua conta.","mc-muted");
+link(spSetup,"Abrir painel do Spotify","https://developer.spotify.com/dashboard");
+E("div",spSetup,"Em Settings → Redirect URIs, cadastre este endereço:","mc-muted");
+E("code",spSetup,REDIRECT);
+btn(actions(spSetup),"Copiar endereço",async()=>{
+ try{await navigator.clipboard.writeText(REDIRECT);}
+ catch(_){throw Error("Selecione e copie o endereço acima.");}
+ message("Endereço copiado.");
+});
+const spg=grid(spSetup);
+const spId=field(spg,"Client ID");
+const spSecret=field(spg,"Client Secret","",true);
+E("div",spSetup,"Campos vazios preservam as credenciais salvas.","mc-muted");
+let spotifyCheckGeneration=0;
 function spState(){
  const p=plugin("spotify-api"),s=p?.settings;
  return {p,s,ready:!!(s?.spotify_client_id&&s?.spotify_client_secret)};
 }
-function refreshSpotify(){
- const {p,s}=spState();
- spStatus.textContent=!p?"Spotify API não está ativo.":(
- "Client ID: "+(s.spotify_client_id?"configurado":"ausente")+
- " • Client Secret: "+(s.spotify_client_secret?"configurado":"ausente")+
- " • Login: "+(s.spotify_access_token?.refresh_token?"token salvo (não validado)":"pendente"));
+const spPrimary=btn(spa,"Verificar conexão",async()=>{
+ const {p,ready}=spState();
+ if(!p){spSetup.open=true;message("Instale e ative Spotify API em Plugins da comunidade.",true);return;}
+ if(!ready){spSetup.open=true;spId.focus();return;}
+ if(spPrimary.dataset.action==="connect"){
+  const command=A.commands?.commands?.["spotify-api:spotify-auth-login"];
+  if(typeof command?.callback!=="function")throw Error("Abra as configurações do plugin Spotify API para conectar.");
+  await command.callback();
+  message("Conclua a autorização no navegador e verifique a conexão ao retornar.");
+  spPrimary.dataset.action="verify";spPrimary.textContent="Verificar conexão";
+  return;
+ }
+ await refreshSpotify();
+},true);
+async function refreshSpotify(){
+ const generation=++spotifyCheckGeneration;
+ const {p,s,ready}=spState();
+ spPrimary.disabled=false;
+ spPrimary.dataset.action="verify";
+ if(!p){
+  spStatus.textContent="Plugin Spotify API ausente ou desativado.";
+  spPrimary.textContent="Como instalar";return;
+ }
+ if(!ready){
+  spStatus.textContent="Configure suas credenciais para conectar.";
+  spPrimary.textContent="Configurar Spotify";return;
+ }
+ spStatus.textContent="Verificando conexão...";
+ spPrimary.disabled=true;
+ try{
+  if(typeof window.spotifysdk?.currentUser?.profile!=="function")throw Error("SDK indisponível");
+  const profile=await window.spotifysdk.currentUser.profile();
+  if(!profile?.id)throw Error("Perfil inválido");
+  if(generation!==spotifyCheckGeneration)return;
+  spStatus.textContent="Conectado como "+(profile.display_name||profile.id)+" · conexão verificada";
+  spPrimary.textContent="Verificar conexão";
+ }catch(_){
+  if(generation!==spotifyCheckGeneration)return;
+  spStatus.textContent="Conexão não verificada. Autorize a conta ou tente verificar novamente.";
+  spPrimary.textContent=s?.spotify_access_token?.refresh_token?"Reconectar conta":"Conectar conta";
+  spPrimary.dataset.action="connect";
+ }finally{
+  if(generation===spotifyCheckGeneration)spPrimary.disabled=false;
+ }
 }
-const spa=actions(sp);
-btn(spa,"Salvar credenciais Spotify",async()=>{
+btn(actions(spSetup),"Salvar credenciais Spotify",async()=>{
  const {p,s}=spState();if(!p?.saveSettings||!s)throw Error("Ative o plugin Spotify API.");
  const id=spId.value.trim(),secret=spSecret.value.trim();
  if(!id&&!secret){message("Nenhuma credencial nova informada.");return;}
@@ -278,20 +365,9 @@ btn(spa,"Salvar credenciais Spotify",async()=>{
   message("Spotify atualizado."+(b?" Backup: "+b:"")+(changed?" Autorize a conta novamente.":""));
  }catch(e){Object.assign(s,previous);try{await p.saveSettings();}catch(_){}throw e;}
 },true);
-btn(spa,"Autorizar conta Spotify",async()=>{
- const {ready}=spState();if(!ready)throw Error("Preencha e salve as credenciais primeiro.");
- const command=A.commands?.commands?.["spotify-api:spotify-auth-login"];
- if(typeof command?.callback!=="function")throw Error("Abra Configurações → Spotify API e use o login do plugin.");
- command.callback();message("Conclua a autorização no navegador.");
-});
-btn(spa,"Testar conexão Spotify",async()=>{
- if(!window.spotifysdk?.currentUser?.profile)throw Error("SDK Spotify indisponível. Faça login pelo plugin.");
- const profile=await window.spotifysdk.currentUser.profile();
- spStatus.textContent="✓ Conectado: "+(profile.display_name||profile.id);
- message("Spotify validado.");
-});
-btn(spa,"Atualizar status",async()=>refreshSpotify());
+btn(actions(spSetup),"Verificar conexão",refreshSpotify);
 // SISTEMA
+
 const paths=card(pages.Sistema,"Diretórios");
 const pg=grid(paths),rootInput=field(pg,"Pasta de álbuns",cfg.paths.musicRoot),centralInput=field(pg,"Pasta Central",cfg.paths.central),feedbackInput=field(pg,"Arquivo de feedback",cfg.paths.feedback);
 note(paths,"Alterar caminhos não move os arquivos existentes.");
@@ -306,13 +382,15 @@ function values(){
  if(!feedback.startsWith(central+"/")||!feedback.endsWith(".md"))throw Error("O feedback deve ser um .md dentro da Central.");
  return {...cfg,schemaVersion:1,
   paths:{...cfg.paths,musicRoot:root,central,feedback},
-  listenbrainz:{...cfg.listenbrainz,enabled:lbEnabled.checked,username:lbUser.value.trim(),token:lbToken.value.trim()||cfg.listenbrainz.token},
+  listenbrainz:{...cfg.listenbrainz,enabled:lbEnabled.checked,username:lbUser.value.trim(),token:lbRemoveToken.checked?"":lbToken.value.trim()||cfg.listenbrainz.token},
   integrations:{...cfg.integrations,spotifyEnabled:spEnabled.checked,mediaDbEnabled:mediaEnabled.checked}};
 }
 btn(actions(save),"Salvar Configuracoes.json",async()=>{
+ if(loadError)throw Error("Corrija o arquivo de configuração existente antes de salvar: "+loadError);
  const next=values();
+ if(next.listenbrainz.enabled&&!next.listenbrainz.username)throw Error("Informe o usuário ListenBrainz ou desative a integração.");
  if(V.getAbstractFileByPath(PATH)&&!window.confirm("Atualizar Configuracoes.json?"))return;
- await writeConfig(next);cfg=next;message("✓ Salvo em "+PATH);await diagnosis();
+ await writeConfig(next);cfg=next;lbToken.value="";lbRemoveToken.checked=false;message("✓ Salvo em "+PATH);await diagnosis();
 },true);
 btn(actions(save),"Criar pastas ausentes",async()=>{
  const c=values();await mkdir(c.paths.musicRoot);await mkdir(c.paths.central);await mkdir(parent(PATH));message("Pastas verificadas/criadas.");await diagnosis();
@@ -468,6 +546,9 @@ async function diagnosis(){
  lines.push("Configuração: "+(V.getAbstractFileByPath(PATH)?"encontrada":"não encontrada"));
  const p=plugin("obsidian-media-db-plugin");
  if(p?.settings)lines.push("MediaDB destino: "+(p.settings.musicReleaseFolder||"não configurado"));
+ const service=globalThis.NoteToNoteMusicBrainz;
+ lines.push("MusicBrainz: "+(musicBrainzLoadError?"falha ao carregar — "+musicBrainzLoadError:
+  service?.version?"disponível · v"+service.version:"ausente neste dispositivo"));
  diag.textContent=lines.join("\n");
 }
 btn(actions(dc),"Executar diagnóstico",diagnosis,true);
@@ -513,8 +594,7 @@ async function ntnHash(bytes){
 }
 function ntnBytes(response){return response.arrayBuffer?new Uint8Array(response.arrayBuffer):new TextEncoder().encode(response.text);}
 async function ntnGet(url,accept="application/vnd.github+json"){
- const http=typeof requestUrl==="function"?requestUrl:(typeof require==="function"?require("obsidian").requestUrl:null);
- if(!http)throw Error("requestUrl indisponível no Obsidian.");
+ const http=configHttp();
  const r=await http({url,method:"GET",throw:false,headers:{Accept:accept}});
  if(r.status<200||r.status>=300)throw Error("HTTP "+r.status+" em "+url);
  return r;
@@ -640,7 +720,11 @@ async function ntnInstall(ids){
    const currentHash=current?await ntnHash(new TextEncoder().encode(current)):"";
    if(currentHash.toLowerCase()!==shared.c.sha256.toLowerCase())sharedPending.push(shared);
   }
-  if(!pending.length&&!sharedPending.length){ntnSay("Módulos e serviço compartilhado já estão atualizados.");return;}
+  if(!pending.length&&!sharedPending.length){
+    const source=localStorage.getItem(ntnMusicBrainzSourceKey);
+    if(source)initializeMusicBrainz(source);
+    ntnSay("Módulos e serviço compartilhado já estão atualizados.");return;
+   }
   const summary=[...pending.map(x=>"• "+x.c.name+" — "+(x.local.exists?"substituir com backup":"instalar")),...sharedPending.map(x=>"• Serviço compartilhado MusicBrainz — atualizar")].join("\n");
   if(!window.confirm("Note to Note — confirmar alterações:\n\n"+summary+"\n\nAs configurações pessoais e os álbuns não serão alterados.")){
    ntnSay("Operação cancelada. Nenhum módulo foi modificado.");return;
@@ -661,10 +745,20 @@ async function ntnInstall(ids){
    if(bytes.byteLength!==shared.c.sizeBytes||await ntnHash(bytes)!==shared.c.sha256.toLowerCase())throw Error("Verificação de integridade falhou: serviço MusicBrainz.");
    const content=new TextDecoder("utf-8",{fatal:true}).decode(bytes);
    new Function(content); // Compile the source before changing persistent storage.
-   localStorage.setItem(shared.storageKey,content);
-   if(localStorage.getItem(shared.storageKey)!==content)throw Error("Falha ao gravar serviço compartilhado no armazenamento local.");
-   const requestApi=typeof requestUrl==="function"?requestUrl:(typeof window!=="undefined"?window.requestUrl:null);
-   new Function("requestUrl",content)(requestApi); // Initialize shared API before dependent modules run.
+   const previousSource=localStorage.getItem(shared.storageKey);
+   const previousService=globalThis.NoteToNoteMusicBrainz;
+   try{
+    const service=initializeMusicBrainz(content);
+    if(service.version!==shared.c.version)throw Error("Versão do serviço MusicBrainz divergente do manifesto.");
+    localStorage.setItem(shared.storageKey,content);
+    if(localStorage.getItem(shared.storageKey)!==content)throw Error("Falha ao gravar serviço compartilhado.");
+    musicBrainzLoadError="";
+   }catch(error){
+    globalThis.NoteToNoteMusicBrainz=previousService;
+    if(previousSource!==null)localStorage.setItem(shared.storageKey,previousSource);
+    else localStorage.removeItem(shared.storageKey);
+    throw error;
+   }
   }
   const completed=[],failures=[];
   for(const item of pending){
@@ -696,6 +790,15 @@ async function ntnInstall(ids){
  }catch(e){ntnSay("Erro: "+(e?.message||e),true);console.error("Note to Note Manager",e);}
  finally{ntnBusy=false;}
 }
+const sharedCard=card(ntnPage,"MusicBrainz neste dispositivo");
+note(sharedCard,"O serviço compartilhado é preparado junto das atualizações dos módulos. Cada computador ou celular precisa prepará-lo uma vez.");
+btn(actions(sharedCard),"Preparar / atualizar MusicBrainz",async()=>{
+ await ntnRefresh();
+ if(!ntnRelease.sharedAssets?.some(item=>item.c.id==="musicbrainz"))
+  throw Error("A release estável consultada ainda não distribui MusicBrainz.");
+ await ntnInstall([]);
+ await diagnosis();
+});
 // Migração explícita das notas que a V2.3 colocou em Musicas/Sistema/.
 // Só move arquivos identificados pela assinatura oficial da release ou pelo registro local.
 async function ntnRelocate(){

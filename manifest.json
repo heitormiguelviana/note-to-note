@@ -11,8 +11,8 @@
       "version": "2.7.0",
       "source": "Configuracoes.md",
       "destination": "Musicas/Sistema/Configurações.md",
-      "sha256": "c1b0030ec6b333427f23bf0cc98fba570ad4ecdeb83560c777e5c48de4e2f883",
-      "sizeBytes": 70111,
+      "sha256": "a799697773733e4bd91dbcfc9b23ee09d7fa7cade215a930d1d24d16420a6f60",
+      "sizeBytes": 74555,
       "required": true
     },
     {
@@ -58,11 +58,11 @@
     {
       "id": "monitor",
       "name": "Monitor ListenBrainz → MediaDB",
-      "version": "1.32.0",
+      "version": "1.4.0",
       "source": "Monitor.md",
       "destination": "Monitor.md",
-      "sha256": "2e8cc8c1a23788a2d5da4b9f3fdb371fa7f9a26f4e7b28dd4a4541dd3207b91c",
-      "sizeBytes": 75509,
+      "sha256": "93e17359a447e9075b51868574a35486b974431071cd927a459b1b853763e5ff",
+      "sizeBytes": 92088,
       "required": false
     }
   ],
@@ -70,11 +70,11 @@
     {
       "id": "musicbrainz",
       "name": "MusicBrainz compartilhado",
-      "version": "1.2.0",
+      "version": "1.2.1",
       "source": "MusicBrainz.js",
       "storageKey": "ntn-musicbrainz-source-v1",
-      "sizeBytes": 11344,
-      "sha256": "862d3c085db428178ccfbe47184ef55e9a0f31fce2368ffa18bbd420bfd94b69"
+      "sizeBytes": 11762,
+      "sha256": "74e19903d39ff6c798f8bca66b43dc14ecd31c4e8f30d5223a2c2510aefd777c"
     }
   ]
 }

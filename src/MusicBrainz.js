@@ -1,11 +1,12 @@
 /* Note to Note shared MusicBrainz service. Loaded by DataviewJS modules. */
 globalThis.NoteToNoteMusicBrainz = (() => {
   const API = "https://musicbrainz.org/ws/2/";
-  const CAA = "https://coverartarchive.org/release/";
+  const CAA = "https://coverartarchive.org/";
   const UA = "NoteToNote/1.0 (Obsidian DataviewJS; https://github.com/heitormiguelviana/note-to-note)";
   const CACHE_KEY = "ntn-musicbrainz-cache-v1";
   const RATE_KEY = "ntn-musicbrainz-last-request-v1";
   const CACHE_TTL = 30 * 24 * 60 * 60 * 1000;
+  const NO_COVER_TTL = 15 * 60 * 1000;
   const memory = new Map();
   let pending = Promise.resolve();
 
@@ -30,20 +31,23 @@ globalThis.NoteToNoteMusicBrainz = (() => {
     return text(value).split(/\s*,\s*|\s*;\s*|\s+(?:feat\.?|ft\.?|featuring|with)\s+/i).map(text).filter(Boolean);
   }
   function cacheRead(key) {
-    if (memory.has(key)) return memory.get(key);
+    const cached = memory.get(key);
+    if (cached?.expires > Date.now()) return cached.value;
+    memory.delete(key);
     try {
       const all = JSON.parse(localStorage.getItem(CACHE_KEY) || "{}");
       const item = all[key];
-      if (item && item.expires > Date.now()) { memory.set(key, item.value); return item.value; }
+      if (item && item.expires > Date.now()) { memory.set(key, item); return item.value; }
     } catch (_) {}
     return null;
   }
-  function cacheWrite(key, value) {
-    memory.set(key, value);
+  function cacheWrite(key, value, ttl = CACHE_TTL) {
+    const item = {expires: Date.now() + ttl, value};
+    memory.set(key, item);
     try {
       const all = JSON.parse(localStorage.getItem(CACHE_KEY) || "{}");
       for (const [k, v] of Object.entries(all)) if (!v || v.expires <= Date.now()) delete all[k];
-      all[key] = {expires: Date.now() + CACHE_TTL, value};
+      all[key] = item;
       const keys = Object.keys(all);
       for (const stale of keys.slice(0, Math.max(0, keys.length - 300))) delete all[stale];
       localStorage.setItem(CACHE_KEY, JSON.stringify(all));
@@ -113,7 +117,7 @@ globalThis.NoteToNoteMusicBrainz = (() => {
     return {
       releaseMbid: text(release?.id),
       releaseGroupMbid: text(group?.id),
-      coverArtReleaseMbid: text(release?.id || group?.releases?.find(item => text(item?.id))?.id),
+      coverArtReleaseMbid: text(release?.id),
       title: text(release?.title || group?.title),
       artists: artists(release).length ? artists(release) : artists(group),
       confirmed: !!(release?.id || group?.id)
@@ -124,7 +128,7 @@ globalThis.NoteToNoteMusicBrainz = (() => {
     const scored = candidates.map(item => {
       const exactTitle = norm(item.title) === targetTitle;
       const itemArtists = artists(item).map(norm);
-      const artistOverlap = targetArtists.some(a => itemArtists.some(b => a === b || a.includes(b) || b.includes(a)));
+      const artistOverlap = targetArtists[0] && targetArtists[0] === itemArtists[0];
       const score = (exactTitle ? 2 : 0) + (artistOverlap ? 1 : 0);
       return {entity: item, score, match: score === 3 ? "confirmed" : score === 2 ? "probable" : "ambiguous"};
     }).sort((a,b) => b.score-a.score);
@@ -138,14 +142,19 @@ globalThis.NoteToNoteMusicBrainz = (() => {
     if (releaseGroupMbid) return {match:"confirmed", entity:await lookupReleaseGroup(releaseGroupMbid), source:"release-group-mbid"};
     const candidates = await searchReleases(title, credit, 10);
     const releases = matchRelease(candidates, title, credit);
-    if (releases.match !== "ambiguous") return {...releases, source:"release-search"};
+    if (releases.match === "confirmed") return {...releases, source:"release-search"};
     const groups = await searchReleaseGroups(title, credit, 10);
     return {...matchRelease(groups, title, credit), source:"release-group-search"};
   }
   async function resolveListen({recordingMbid, releaseMbid, releaseGroupMbid, track, artist, album}) {
     let recording = null;
-    if (recordingMbid) recording = await lookupRecording(recordingMbid);
-    else if (!album && track && artist) {
+    if (!releaseMbid && !releaseGroupMbid && recordingMbid) {
+      try {
+        recording = await lookupRecording(recordingMbid);
+      } catch (error) {
+        if (!album) throw error;
+      }
+    } else if (!releaseMbid && !releaseGroupMbid && !album && track && artist) {
       const candidates = await searchRecordings(track, artist, 8);
       const result = matchRelease(candidates, track, artist);
       if (result.match === "confirmed") recording = result.entity;
@@ -156,7 +165,7 @@ globalThis.NoteToNoteMusicBrainz = (() => {
     if (!release && recording) {
       const available = recording.releases || [];
       const exact = album ? available.filter(item => norm(item.title) === norm(album)) : [];
-      const choices = exact.length ? exact : available.length === 1 ? available : [];
+      const choices = album ? exact : available;
       if (choices.length === 1) {
         const first = choices[0];
         const group = first?.['release-group'];
@@ -167,25 +176,35 @@ globalThis.NoteToNoteMusicBrainz = (() => {
     if (!release && album) release = await resolveRelease({title:album, artists:artist});
     return {recording, release, album:release?.entity ? identifyAlbum(release.entity) : null};
   }
-  async function coverArt(releaseMbid) {
-    if (!releaseMbid) return {available:false, front:null, images:[]};
-    if (!/^[\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12}$/i.test(text(releaseMbid))) {
-      throw new Error("MBID de lançamento inválido para consulta ao Cover Art Archive.");
+  async function coverArt(mbid, kind = "release") {
+    const unavailable = {available:false, front:null, images:[]};
+    if (!mbid) return unavailable;
+    if (!/^[\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12}$/i.test(text(mbid))) {
+      throw new Error(`MBID de ${kind === "release-group" ? "grupo de lançamento" : "lançamento"} inválido para consulta ao Cover Art Archive.`);
     }
-    const url = CAA + encodeURIComponent(releaseMbid) + "/";
-    const notFound = cacheRead(url);
-    if (notFound?.notFound) return {available:false, front:null, images:[]};
+    const entity = kind === "release-group" ? "release-group" : "release";
+    const url = CAA + entity + "/" + encodeURIComponent(mbid);
+    const cached = cacheRead(url);
+    if (cached) return cached;
     try {
-      const data = await request(url, {validate: value => Array.isArray(value.images)});
-      const images = data.images.map(image => ({front:image.front === true, approved:image.approved !== false, image:image.image || "", thumbnails:image.thumbnails || {}}));
-      const front = images.find(x => x.front && x.approved && x.image) || null;
-      return {available:!!front, front, images};
+      const data = await request(url, {cache:false, validate:value => Array.isArray(value.images)});
+      const images = data.images.map(image => ({
+        front:image.front === true,
+        approved:image.approved !== false,
+        image:image.image || "",
+        thumbnails:image.thumbnails || {}
+      }));
+      const front = images.find(image => image.front && image.approved) || null;
+      const result = {available:!!front, front, images};
+      cacheWrite(url, result, front ? CACHE_TTL : NO_COVER_TTL);
+      return result;
     } catch (error) {
-      if (/HTTP 404/.test(error.message)) { cacheWrite(url, {notFound:true}); return {available:false, front:null, images:[]}; }
-      throw error;
+      if (!/HTTP 404/.test(error.message)) throw error;
+      cacheWrite(url, unavailable, NO_COVER_TTL);
+      return unavailable;
     }
   }
-  return {version:"1.2.0", searchArtists, searchReleases, searchReleaseGroups, searchRecordings,
+  return {version:"1.2.1", searchArtists, searchReleases, searchReleaseGroups, searchRecordings,
     lookupArtist, lookupRelease, lookupReleaseGroup, lookupRecording, identifyAlbum, matchRelease,
     resolveRelease, resolveListen, coverArt, normalizeName:norm, artistCredits:artists};
 })();
