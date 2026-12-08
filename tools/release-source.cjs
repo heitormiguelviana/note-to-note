@@ -1,5 +1,5 @@
 // Transformação de promoção e versões individuais dos módulos.
-const versions={Central:'1.9.0',Roleta:'1.3.0',Configuracoes:'2.7.0','Diario.Musical':'1.5.0',Monitor:'1.4.0',Relatorio:'3.8.0'};
+const versions={Central:'1.9.0',Roleta:'1.3.0',Configuracoes:'2.7.0','Diario.Musical':'1.5.0',Monitor:'1.4.0',Relatorio:'4.0.0'};
 function promote(name,source){
  let s=source.replace('// NOTE TO NOTE — BETA VISUAL 1 (base oficial preservada)\n','')
    .replace('NTN VISUAL BETA — START','NTN VISUAL — START').replace('NTN VISUAL BETA — END','NTN VISUAL — END');

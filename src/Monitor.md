@@ -112,13 +112,22 @@ function getObsidianRequest() {
   return null;
 }
 
+function supportsMusicBrainzVersion(version) {
+  const [major,minor,patch] = String(version || "").split(".").map(Number);
+  return major === 1 && (minor > 2 || (minor === 2 && patch >= 1));
+}
+
 // Optional shared enrichment: a missing/offline MusicBrainz service never blocks ListenBrainz.
 try {
   const helperSource = localStorage.getItem(MUSICBRAINZ_SOURCE_KEY);
   // Rebind the installed source to the Obsidian transport in this Dataview view.
-  if (helperSource) new Function("requestUrl", helperSource)(getObsidianRequest());
+  const current=globalThis.NoteToNoteMusicBrainz;
+  if (helperSource && (!supportsMusicBrainzVersion(current?.version) ||
+      typeof current?.resolveListen!=="function" || typeof current?.coverArt!=="function")) {
+    new Function("requestUrl", helperSource)(getObsidianRequest());
+  }
   musicBrainzService = globalThis.NoteToNoteMusicBrainz || null;
-  if (musicBrainzService?.version !== MUSICBRAINZ_REQUIRED_VERSION ||
+  if (!supportsMusicBrainzVersion(musicBrainzService?.version) ||
       typeof musicBrainzService?.resolveListen !== "function" || typeof musicBrainzService?.coverArt !== "function") {
     musicBrainzService = null;
     console.warn("Note to Note: camada MusicBrainz ausente ou desatualizada; atualize os módulos pela Central de Configurações.");
@@ -445,7 +454,15 @@ async function listenBrainzRequest(url) {
   let response;
   for (let attempt=0;;attempt++) {
     try {
-      response = await http({url, method:"GET", headers, throw:false});
+      const gate=globalThis.__ntnListenBrainzRequests ||= {pending:Promise.resolve(),at:0};
+      const task=gate.pending.then(async()=>{
+        const delay=gate.at+1000-Date.now();
+        if(delay>0)await sleep(delay);
+        gate.at=Date.now();
+        return http({url,method:"GET",headers,throw:false});
+      });
+      gate.pending=task.catch(()=>{});
+      response=await task;
     } catch (_) {
       throw listenBrainzResponseError("Falha no transporte da consulta ao ListenBrainz.", null);
     }

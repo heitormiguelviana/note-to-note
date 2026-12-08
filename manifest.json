@@ -11,8 +11,8 @@
       "version": "2.7.0",
       "source": "Configuracoes.md",
       "destination": "Musicas/Sistema/Configurações.md",
-      "sha256": "a799697773733e4bd91dbcfc9b23ee09d7fa7cade215a930d1d24d16420a6f60",
-      "sizeBytes": 74555,
+      "sha256": "b9c29d0f0ffa699feefe64c9a5d51dbdcaed808d9920bb145d33aa979de55e52",
+      "sizeBytes": 71618,
       "required": true
     },
     {
@@ -38,11 +38,11 @@
     {
       "id": "relatorio",
       "name": "Relatório Musical",
-      "version": "3.8.0",
+      "version": "4.0.0",
       "source": "Relatorio.md",
       "destination": "Relatório.md",
-      "sha256": "8a4726e5c6752a6079d1972c59cdc17497dba48c51cb7630d8ff373e123685e0",
-      "sizeBytes": 115512,
+      "sha256": "f0f2541623d8d45f6731b2120197aba43f3b8f747946319f7ff92799487cd6c3",
+      "sizeBytes": 143687,
       "required": false
     },
     {
@@ -61,8 +61,8 @@
       "version": "1.4.0",
       "source": "Monitor.md",
       "destination": "Monitor.md",
-      "sha256": "93e17359a447e9075b51868574a35486b974431071cd927a459b1b853763e5ff",
-      "sizeBytes": 92088,
+      "sha256": "cd2d5e827586ac0d7193e59d74487416d416a9744b46c4aa26407570c9cfc965",
+      "sizeBytes": 92797,
       "required": false
     }
   ],
@@ -70,11 +70,11 @@
     {
       "id": "musicbrainz",
       "name": "MusicBrainz compartilhado",
-      "version": "1.2.1",
+      "version": "1.3.0",
       "source": "MusicBrainz.js",
       "storageKey": "ntn-musicbrainz-source-v1",
-      "sizeBytes": 11762,
-      "sha256": "74e19903d39ff6c798f8bca66b43dc14ecd31c4e8f30d5223a2c2510aefd777c"
+      "sizeBytes": 12124,
+      "sha256": "6c43adf1bfb2ac1b13710ead71be82fc08d79dd76b3e6edec661e080300e3c08"
     }
   ]
 }

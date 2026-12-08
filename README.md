@@ -147,7 +147,7 @@ instalador usa esse contrato nos anexos da release, sem baixar betas.
 As betas ativas desta preparação ficam em `betas/Roleta-Beta.md` e
 `betas/Diario.Musical-Beta.md`. Betas já promovidas e sem diferenças foram removidas;
 snapshots e backups históricos continuam em `betas/`. Cada nota mantém seu CSS isolado.
-Veja o [design system](docs/design-system.md) e o [contexto técnico](contexto.md).
+Veja o [design system](docs/design-system.md) e o [contexto técnico](Contexto.md).
 
 Validação local: `node --test tests/*.test.cjs` e `node tools/release.cjs`.
 Preparo dos oito anexos: `node tools/release.cjs --output <diretório>`.

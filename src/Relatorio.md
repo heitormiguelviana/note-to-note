@@ -1,29 +1,9 @@
 ```dataviewjs
 // ============================================================
-// RELATÓRIO MUSICAL V3.8.0 — INTERFACE UNIFICADA
-// Last.fm + Deezer + catálogo MediaDB
-//
-// BASE:
-// - Relatório Musical V3 (exportação PNG Wrapped)
-//
-// NOVO NESTA VERSÃO (somente exportação + Topster):
-// - Wrapped redesenhado: altura calculada pelo conteúdo, sem sobreposição,
-//   largura total aproveitada, mais detalhes (datas, dia mais intenso,
-//   top faixas, gêneros, evolução, acervo)
-// - Foto de artista em branco/preta -> usa a capa do álbum mais ouvido
-// - Capas em alta resolução via Deezer (com cache)
-// - Nova aba "Topster" com prévia e exportação PNG
-//
-// NÃO ALTERADO: coleta Last.fm, sessões, lançamentos, acervo,
-// gêneros, imagens de artistas e as demais abas.
+// RELATÓRIO MUSICAL V4.0.0 — LISTENBRAINZ
+// Estatísticas, sessões, Wrapped e Topster com enriquecimento opcional.
 // ============================================================
 
-// ============================================================
-// CONFIGURAÇÃO
-// ============================================================
-
-// Integração com a Central de Configurações Musical V2.2.
-// Os demais parâmetros e chaves de estado permanecem inalterados.
 const MUSICAL_CONFIG_PATH = "Musicas/Sistema/Configuracoes.json";
 const musicalConfigFile = dv.app.vault.getAbstractFileByPath(MUSICAL_CONFIG_PATH);
 if (!musicalConfigFile) {
@@ -33,38 +13,45 @@ let musicalConfig;
 try {
   musicalConfig = JSON.parse(await dv.app.vault.read(musicalConfigFile));
 } catch (error) {
-  throw new Error("Relatório Musical: não foi possível ler Configuracoes.json: " + error.message);
+  throw new Error("Relatório Musical: não foi possível ler Configuracoes.json. Confira as Configurações.");
 }
-const musicalLastfmKey = String(musicalConfig?.lastfm?.apiKey || "").trim();
-const musicalLastfmUser = String(musicalConfig?.lastfm?.username || "").trim();
-if (!musicalLastfmKey || !musicalLastfmUser) {
-  throw new Error("Relatório Musical: configure o usuário e a API Key do Last.fm no Musical.");
+if (musicalConfig?.schemaVersion !== 1) throw new Error("Atualize as Configurações do Note to Note.");
+const listenBrainzUser = String(musicalConfig.listenbrainz?.username || "").trim();
+if (musicalConfig.listenbrainz?.enabled !== true || !listenBrainzUser) {
+  dv.container.createDiv({text:"Habilite o ListenBrainz e informe seu usuário nas Configurações do Note to Note."});
+  return;
+}
+function configuredPath(value, fallback) {
+  const path = String(value || fallback).trim().replace(/\\/g,"/").replace(/\/$/,"");
+  if (!path || path.startsWith("/") || /^[A-Za-z]:/.test(path) || path.split("/").some(part=>!part||part==="."||part===".."))
+    throw new Error("Confira os caminhos nas Configurações do Note to Note.");
+  return path;
 }
 
 const CFG = {
-  root: String(musicalConfig?.paths?.musicRoot || "Musicas").replace(/\/$/, ""),
-  central: String(musicalConfig?.paths?.central || "Musicas/Central").replace(/\/$/, ""),
+  root: configuredPath(musicalConfig.paths?.musicRoot,"Musicas"),
+  central: configuredPath(musicalConfig.paths?.central,"Musicas/Central"),
 
-  lastfmKey: musicalLastfmKey,
-  lastfmUser: musicalLastfmUser,
-  lastfmURL: "https://ws.audioscrobbler.com/2.0/",
+  listenBrainzUser,
+  spotifyEnabled:musicalConfig.integrations?.spotifyEnabled !== false,
+  mediaDbEnabled:musicalConfig.integrations?.mediaDbEnabled !== false,
   deezerURL: "https://api.deezer.com",
 
-  pageSize: 200,
+  pageSize: 1000,
   maxPages: 250, // limite de segurança; avisar se a coleta ficar incompleta
-  delay: 50,
+  delay: 1000,
 
   stateKey: "relatorio-musical-v30",
 
   minSessionTracks: 2,
   maxSessionGapMinutes: 45,
 
-  artistCacheKey: "relatorio-musical-artists-v30",
-  genreCacheKey: "relatorio-musical-genres-v30",
-  coverCacheKey: "relatorio-musical-covers-v33",
+  artistCacheKey: "relatorio-musical-artists-v40",
+  genreCacheKey: "relatorio-musical-genres-v40",
+  coverCacheKey: "relatorio-musical-covers-v40",
 
   artistImageLimit: 30,
-  genreArtistLimit: 12,
+  genreArtistLimit: 60,
   deezerConcurrency: 3,
   deezerDelay: 150,
 
@@ -102,6 +89,11 @@ let state = {
   customFrom: localStorage.getItem(CFG.stateKey + ":customFrom") || "",
   customTo: localStorage.getItem(CFG.stateKey + ":customTo") || ""
 };
+
+if(["catalog","insights"].includes(state.tab)){
+  state.tab="overview";
+  localStorage.setItem(CFG.stateKey+":tab",state.tab);
+}
 
 const TOPSTER_DEFAULTS = {
   source: "albums",
@@ -157,7 +149,7 @@ function norm(value) {
     .normalize("NFD")
     .replace(/[\u0300-\u036f]/g, "")
     .replace(/&/g, " and ")
-    .replace(/[^\w\s]/g, " ")
+    .replace(/[^\p{L}\p{N}\s]/gu, " ")
     .replace(/_/g, " ")
     .replace(/\s+/g, " ")
     .trim()
@@ -211,192 +203,413 @@ function sortedMap(map) {
 
 function loadCache(key) {
   try {
-    return JSON.parse(localStorage.getItem(key) || "{}");
-  } catch (error) {
-    console.warn("Relatório V3.5: falha ao ler cache", key, error);
-    return {};
-  }
+    const saved=JSON.parse(localStorage.getItem(key) || "null");
+    if(saved?.version===4 && Date.now()-saved.at<7*86400000 &&
+      saved.value && typeof saved.value==="object" && !Array.isArray(saved.value)) return saved.value;
+  } catch (_) {}
+  return {};
+}
+function saveCache(key,value) {
+  for (const stale of Object.keys(value).slice(0,Math.max(0,Object.keys(value).length-300))) delete value[stale];
+  try {localStorage.setItem(key,JSON.stringify({version:4,at:Date.now(),value}));} catch (_) {}
 }
 
-function saveCache(key, value) {
-  try {
-    localStorage.setItem(key, JSON.stringify(value));
-  } catch (error) { console.warn("Relatório V3.5: falha ao salvar cache", key, error); }
-}
-
+const metadataPartition=":"+encodeURIComponent(CFG.listenBrainzUser)+":"+String(CFG.spotifyEnabled);
+CFG.artistCacheKey+=metadataPartition;
+CFG.genreCacheKey+=metadataPartition;
+CFG.coverCacheKey+=metadataPartition;
 const artistCache = loadCache(CFG.artistCacheKey);
 const genreCache = loadCache(CFG.genreCacheKey);
 const coverCache = loadCache(CFG.coverCacheKey);
 
 // ============================================================
-// PLACEHOLDER LAST.FM
+// VALIDAÇÃO DE IMAGENS
 // ============================================================
 
-const LASTFM_PLACEHOLDER = "2a96cbd8b46e442fc41c2b86b821562f";
+const failedImageUrls=new Set();
+const GENERIC_IMAGE_HASH = "2a96cbd8b46e442fc41c2b86b821562f";
 
 function isPlaceholderImage(url) {
   if (!url) return true;
-  return String(url).toLowerCase().includes(LASTFM_PLACEHOLDER);
+  return String(url).toLowerCase().includes(GENERIC_IMAGE_HASH);
 }
 
 function validImage(url) {
-  if (!url) return "";
+  if (!url || failedImageUrls.has(String(url))) return "";
   if (isPlaceholderImage(url)) return "";
-  return String(url);
+  try {
+    const parsed = new URL(String(url));
+    if (parsed.protocol === "http:" && /(^|\.)archive\.org$|^coverartarchive\.org$/.test(parsed.hostname)) parsed.protocol = "https:";
+    return ["https:","http:","app:"].includes(parsed.protocol) ? parsed.href : "";
+  } catch (_) { return ""; }
 }
 
 // ============================================================
-// MAIOR IMAGEM
-// ============================================================
-
-function largestImage(images) {
-  const list = arr(images)
-    .map(item => {
-      if (typeof item === "string") return { size: "", url: item };
-      return {
-        size: String(item?.size || "").toLowerCase(),
-        url: textValue(item?.["#text"] || item?.url || "")
-      };
-    })
-    .filter(item => validImage(item.url));
-
-  const order = { mega: 5, extralarge: 4, large: 3, medium: 2, small: 1 };
-
-  list.sort((a, b) => (order[b.size] || 0) - (order[a.size] || 0));
-
-  return validImage(list[0]?.url) || "";
+function reportHttp() {
+  const http = typeof requestUrl === "function" ? requestUrl :
+    typeof window !== "undefined" && typeof window.requestUrl === "function" ? window.requestUrl :
+      typeof require === "function" ? require("obsidian").requestUrl : null;
+  if (typeof http !== "function") throw new Error("Transporte do Obsidian indisponível.");
+  return http;
 }
 
-// ============================================================
-// LAST.FM
-// ============================================================
+let musicBrainzService = null;
+try {
+  const saved = localStorage.getItem("ntn-musicbrainz-source-v1");
+  const current = globalThis.NoteToNoteMusicBrainz;
+  if ((!current || Number(String(current.version).split(".")[1])<3 || typeof current.lookupRecording !== "function") && saved) {
+    new Function("requestUrl", saved)(reportHttp());
+  }
+  const service = globalThis.NoteToNoteMusicBrainz;
+  if (typeof service?.resolveListen === "function") musicBrainzService = service;
+} catch (_) { /* Enrichment is optional. */ }
 
-async function lastfm(method, params = {}) {
-  const query = new URLSearchParams({
-    method,
-    api_key: CFG.lastfmKey,
-    format: "json",
-    ...params
-  });
+const pendingMetadata = new Map();
+function onceMetadata(key, worker) {
+  if (pendingMetadata.has(key)) return pendingMetadata.get(key);
+  const task = Promise.resolve().then(worker).finally(() => pendingMetadata.delete(key));
+  pendingMetadata.set(key, task);
+  return task;
+}
 
-  // Falhas transitórias da API (429/500/502/503/504): até duas novas tentativas.
-  // Erros de credenciais, parâmetros ou resposta inválida não são repetidos.
-  let response;
+function mbid(value) {
+  const text = String(value || "").trim().toLowerCase();
+  return /^[\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12}$/.test(text) ? text : "";
+}
+function validDuration(value) {
+  const ms = Number(value);
+  return Number.isFinite(ms) && ms > 0 && ms <= 2073600000 ? ms : null;
+}
+function releaseIdentity(track) {
+  // Edition titles and explicit release IDs remain distinct for coverage.
+  return track.releaseMbid ? "release:" + track.releaseMbid :
+    track.releaseGroupMbid ? "group:" + track.releaseGroupMbid + ":" + norm(track.album) :
+      artistKey(track.artist) + "::" + norm(track.album);
+}
+function recordingIdentity(track) {
+  return track.recordingMbid || track.spotifyId || trackKey(track.artist, track.name)+"::"+norm(track.album);
+}
+function jsonResponse(response, provider) {
+  const status = Number(response.status || 200);
+  if (status < 200 || status >= 300) throw new Error(provider + " HTTP " + status);
+  try {
+    return response.json || JSON.parse(response.text);
+  } catch (_) {
+    throw new Error(provider + " retornou uma resposta inválida em vez de JSON.");
+  }
+}
+
+// A shared in-memory gate also coordinates with the Monitor on this device.
+async function listenBrainzPage(url) {
+  const gate = globalThis.__ntnListenBrainzRequests ||= {pending:Promise.resolve(), at:0};
   for (let attempt = 0; attempt < 3; attempt++) {
+    let response;
     try {
-      response = await window.requestUrl({
-        url: CFG.lastfmURL + "?" + query.toString(),
-        method: "GET"
+      const task = gate.pending.then(async () => {
+        const delay = Math.max(0, gate.at + 1000 - Date.now());
+        if (delay) await sleep(delay);
+        gate.at = Date.now();
+        return reportHttp()({url, method:"GET", throw:false,
+          headers:{"User-Agent":"NoteToNote/4.0 (Obsidian; https://github.com/heitormiguelviana/note-to-note)", Accept:"application/json"}});
       });
-      break;
-    } catch (error) {
-      const message = String(error?.message || error);
-      const status = Number(error?.status || error?.statusCode || 0);
-      const transient = [429,500,502,503,504].includes(status) || /(?:^|\D)(?:429|500|502|503|504)(?:\D|$)/.test(message);
-      if (!transient || attempt === 2) {
-        console.warn("Relatório Musical — Last.fm", { method, attempt: attempt + 1, status, message });
-        throw new Error(`Falha na consulta Last.fm (${method}): ${message}`);
-      }
-      await sleep(800 * (2 ** attempt));
+      gate.pending = task.catch(() => {});
+      response = await task;
+    } catch (_) {
+      if (attempt === 2) throw new Error("Falha de rede ao consultar o ListenBrainz.");
+      await sleep(1000 * (attempt + 1));
+      continue;
     }
+    const status = Number(response.status || 200);
+    const header = name => {
+      if (typeof response.headers?.get === "function") return response.headers.get(name);
+      return Object.entries(response.headers || {}).find(([key]) => key.toLowerCase() === name)?.[1];
+    };
+    const reset = Number(header("x-ratelimit-reset-in"));
+    if (Number(header("x-ratelimit-remaining")) === 0 && Number.isFinite(reset) && reset > 0) {
+      gate.at = Math.max(gate.at, Date.now() + Math.min(reset, 300) * 1000 - 1000);
+    }
+    if ((status === 429 || status >= 500) && attempt < 2) {
+      await sleep(status === 429 && reset > 0 ? Math.min(reset, 300) * 1000 : 1000 * (attempt + 1));
+      continue;
+    }
+    const json = jsonResponse(response, "ListenBrainz");
+    if (!Array.isArray(json?.payload?.listens)) throw new Error("ListenBrainz retornou um histórico inválido.");
+    return json.payload.listens;
   }
+}
 
-  const data = JSON.parse(response.text);
+// Historical snapshots use IndexedDB, not large localStorage values.
+// Four complete bounded snapshots expire after five minutes. Older listens
+// are revalidated too, since imports and deletions can change any period.
+let historyDbPromise;
+const historyMemory = new Map();
+function historyDb() {
+  if (!historyDbPromise) historyDbPromise = new Promise(resolve => {
+    if (typeof indexedDB === "undefined") { resolve(null); return; }
+    try {
+      let unavailable=false;
+      const request = indexedDB.open("note-to-note-report-v4", 1);
+      request.onupgradeneeded = () => request.result.createObjectStore("history", {keyPath:"key"});
+      request.onsuccess = () => {
+        if(unavailable){request.result.close();return;}
+        request.result.onversionchange=()=>request.result.close();
+        resolve(request.result);
+      };
+      request.onerror = request.onblocked = () => {unavailable=true;resolve(null);};
+    } catch (_) { resolve(null); }
+  });
+  return historyDbPromise;
+}
+async function readHistorySnapshots() {
+  const db = await historyDb();
+  if (!db) return [...historyMemory.values()];
+  return new Promise(resolve => {
+    try {
+      const request = db.transaction("history").objectStore("history").getAll();
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () => resolve([]);
+    } catch (_) { resolve([]); }
+  });
+}
+async function saveHistorySnapshot(snapshot) {
+  if (snapshot.tracks.length > 20000) return;
+  historyMemory.set(snapshot.key, structuredClone(snapshot));
+  while (historyMemory.size > 4) historyMemory.delete(historyMemory.keys().next().value);
+  const db = await historyDb();
+  if (!db) return;
+  const all = await readHistorySnapshots();
+  await new Promise(resolve => {
+    try {
+      const tx = db.transaction("history", "readwrite"), store = tx.objectStore("history");
+      store.put(snapshot);
+      const keep = [...all.filter(item => item.key !== snapshot.key), snapshot].sort((a,b) => b.at-a.at);
+      for (const stale of keep.slice(4)) store.delete(stale.key);
+      for (const stale of keep.slice(0,4)) if (Date.now()-stale.at > 300000) store.delete(stale.key);
+      tx.oncomplete = tx.onerror = tx.onabort = () => resolve();
+    } catch (_) { resolve(); }
+  });
+}
 
-  if (data.error) {
-    throw new Error(`Last.fm: ${data.message || data.error}`);
+function parseTrack(item) {
+  const meta = item?.track_metadata || {}, info = meta.additional_info || {}, mapping = meta.mbid_mapping || {};
+  const uts = Number(item?.listened_at);
+  const artist = String(meta.artist_name || "").trim(), name = String(meta.track_name || "").trim();
+  if (!artist || !name || !Number.isInteger(uts) || uts <= 0) return null;
+  const releaseMbid = mbid(info.release_mbid) || mbid(mapping.release_mbid);
+  const groupConflict=mbid(info.release_group_mbid)&&mbid(mapping.release_group_mbid)&&
+    mbid(info.release_group_mbid)!==mbid(mapping.release_group_mbid);
+  const sameMapping = !groupConflict && (!mbid(info.release_mbid) || !mbid(mapping.release_mbid) ||
+    releaseMbid === mbid(mapping.release_mbid) ||
+    (mbid(info.release_group_mbid) && mbid(info.release_group_mbid) === mbid(mapping.release_group_mbid)));
+  const releaseGroupMbid = mbid(info.release_group_mbid || (sameMapping && mapping.release_group_mbid));
+  const coverReleaseMbid = mbid(info.caa_release_mbid || (sameMapping && mapping.caa_release_mbid));
+  const caaId = String(mapping.caa_id || "");
+  const image = coverReleaseMbid && /^\d+$/.test(caaId)
+    ? "https://coverartarchive.org/release/" + coverReleaseMbid + "/" + caaId + "-500.jpg" : "";
+  const urls = [info.spotify_id, info.origin_url, ...arr(mapping.url_rels).map(item => item.url)];
+  const spotifyId = urls.map(url => String(url || "").match(/(?:open\.spotify\.com\/track\/|spotify:track:)([A-Za-z0-9]{22})/)?.[1]).find(Boolean) || null;
+  const durationMs = validDuration(info.duration_ms) || validDuration(Number(info.duration) * 1000);
+  return {artist, album:String(meta.release_name || "").trim(), name, uts, image, durationMs,
+    durationSource:durationMs ? "listenbrainz" : null,
+    recordingMbid:mbid(mapping.recording_mbid || info.recording_mbid),
+    releaseMbid, releaseGroupMbid, coverArtReleaseMbid:coverReleaseMbid,
+    artistMbids:arr(info.artist_mbids || mapping.artist_mbids).map(mbid).filter(Boolean),
+    artistCredits:arr(mapping.artists).map(credit=>({name:String(credit.artist_credit_name||"").trim(),mbid:mbid(credit.artist_mbid)})).filter(credit=>credit.name),
+    spotifyId, source:"listenbrainz",
+    listenId:String(item.listen_id || item.listen_uuid || "") ||
+      [uts, item.recording_msid || "", norm(artist), norm(name), norm(meta.release_name)].join("::")};
+}
+
+async function getScrobbles(from, to, {force = false, active = () => true} = {}) {
+  const snapshots = force ? [] : await readHistorySnapshots();
+  const snapshot = snapshots.filter(item => item && item.version === 4 && item.user === CFG.listenBrainzUser &&
+    item.from === from && item.to <= to && Date.now()-item.at >= 0 && Date.now()-item.at < 300000 &&
+    Array.isArray(item.tracks) && item.tracks.every(track => track && typeof track.artist==="string" &&
+      typeof track.name==="string" && track.source === "listenbrainz" && track.listenId && track.uts >= from && track.uts <= item.to))
+    .sort((a,b) => b.to-a.to)[0];
+  if (snapshot?.to === to) return {tracks:structuredClone(snapshot.tracks), complete:true, warning:""};
+  const floor = snapshot ? Math.max(from, snapshot.to-7200) : from;
+  // Re-fetch the overlap to reflect deletions and metadata corrections.
+  const found = new Map((snapshot?.tracks || []).filter(track => track.uts < floor).map(track => [track.listenId, track]));
+  let cursor = to + 1, complete = false, warning = "";
+  for (let page = 0; page < CFG.maxPages; page++) {
+    if (!active()) return {tracks:[], complete:false, warning:"Consulta substituída."};
+    let batch;
+    try { batch = await listenBrainzPage("https://api.listenbrainz.org/1/user/" + encodeURIComponent(CFG.listenBrainzUser) +
+      "/listens?count=" + CFG.pageSize + "&max_ts=" + cursor); }
+    catch (error) {
+      if (!found.size) throw error;
+      warning = "Coleta interrompida. Os dados do período estão incompletos. " + error.message;
+      break;
+    }
+    if (!batch.length) { complete = true; break; }
+    let oldest = Infinity, invalid = 0;
+    for (const raw of batch) {
+      const seconds = Number(raw.listened_at);
+      if (Number.isInteger(seconds) && seconds > 0) oldest = Math.min(oldest, seconds);
+      const track = parseTrack(raw);
+      if (!track) { invalid++; continue; }
+      if (track.uts >= floor && track.uts <= to) found.set(track.listenId, track);
+    }
+    if (invalid) warning = "Parte das reproduções tem metadados inválidos e foi omitida.";
+    if (!Number.isFinite(oldest)) { warning = "Página sem timestamps válidos. Dados incompletos."; break; }
+    if (oldest < floor || batch.length < CFG.pageSize) { complete = !warning; break; }
+    // Overlap the boundary second. If a whole page occupies one second,
+    // this endpoint cannot expose a further offset: report the truncation.
+    const next = oldest + 1;
+    if (next >= cursor) { warning = "Limite de paginação no mesmo segundo. Dados incompletos."; break; }
+    cursor = next;
+    if (page === CFG.maxPages-1) warning = "Limite de coleta atingido. Dados incompletos.";
   }
-
-  await sleep(CFG.delay);
-
-  return data;
+  const tracks = [...found.values()].sort((a,b) => a.uts-b.uts);
+  if (complete && !warning && active()) await saveHistorySnapshot({key:CFG.listenBrainzUser+"::"+from+"::"+to,
+    version:4,user:CFG.listenBrainzUser,from,to,at:Date.now(),tracks});
+  return {tracks, complete:complete && !warning, warning};
 }
 
 // ============================================================
 // DEEZER
 // ============================================================
 
-async function deezerSearchArtist(artist) {
-  try {
-    const query = encodeURIComponent(artist);
-
-    const response = await window.requestUrl({
-      url: `${CFG.deezerURL}/search/artist?q=${query}&limit=5`,
-      method: "GET"
-    });
-
-    const data = JSON.parse(response.text);
-    const results = arr(data.data);
-
-    if (!results.length) return "";
-
-    const wanted = norm(artist);
-    const exact = results.find(item => norm(item.name) === wanted);
-    const match = exact || results[0];
-
-    return (
-      validImage(match?.picture_xl) ||
-      validImage(match?.picture_big) ||
-      validImage(match?.picture_medium) ||
-      ""
-    );
-  } catch (error) {
-    console.warn("Deezer artist:", artist, error);
-    return "";
-  }
+let secondaryQueue=Promise.resolve();
+let lastSecondaryAt=0;
+function secondaryJson(url) {
+  const task=secondaryQueue.then(async()=>{
+    const wait=1000-(Date.now()-lastSecondaryAt);
+    if(wait>0)await sleep(wait);
+    lastSecondaryAt=Date.now();
+    return jsonResponse(await reportHttp()({url,method:"GET",throw:false}),"Serviço complementar");
+  });
+  secondaryQueue=task.catch(()=>{});
+  return task;
+}
+function localCover(value,path) {
+  const direct=validImage(textValue(value));
+  if(direct)return direct;
+  const link=value?.path || textValue(value).replace(/^!?\[\[|\]\]$/g,"").split("|")[0];
+  if(!link)return "";
+  const file=dv.app.metadataCache?.getFirstLinkpathDest(link,path);
+  return file ? dv.app.vault.getResourcePath(file) : "";
+}
+function localAlbumImage(track,library) {
+  const matches=library.filter(item=>{
+    if(track.releaseGroupMbid&&item.releaseGroupMbid&&track.releaseGroupMbid!==item.releaseGroupMbid)return false;
+    if(track.releaseMbid&&item.releaseMbid)return track.releaseMbid===item.releaseMbid;
+    return norm(item.album)===norm(track.album)&&exactCredit(track.artist,item.artists);
+  });
+  return matches.length===1 ? matches[0].image : "";
+}
+async function deezerAlbumCover(artist,album) {
+  const key="deezer:"+artistKey(artist)+"::"+norm(album);
+  if(coverCache[key])return validImage(coverCache[key]);
+  return onceMetadata(key,async()=>{
+    try{
+      const query='artist:"'+primaryCredit(artist).replace(/"/g,"")+'" album:"'+album.replace(/"/g,"")+'"';
+      const data=await secondaryJson(CFG.deezerURL+"/search/album?q="+encodeURIComponent(query)+"&limit=5");
+      if(data.error)return "";
+      const matches=arr(data.data).filter(item=>norm(item.title)===norm(album)&&exactCredit(artist,[item.artist?.name]));
+      const image=matches.flatMap(item=>[item.cover_xl,item.cover_big,item.cover_medium]).map(validImage).find(Boolean)||"";
+      if(image){coverCache[key]=image;saveCache(CFG.coverCacheKey,coverCache);}
+      return image;
+    }catch(_){return "";}
+  });
+}
+async function resolveReportCover(release,library=[]) {
+  return onceMetadata("cover:"+release.key,async()=>{
+    const local=localAlbumImage(release,library);
+    if(local)return local;
+    if(validImage(release.image))return validImage(release.image);
+    const key="album:"+release.key;
+    if(validImage(coverCache[key]))return validImage(coverCache[key]);
+    let image="";
+    if(musicBrainzService){
+      const choices=[[release.releaseMbid,"release"],[release.coverArtReleaseMbid,"release"],[release.releaseGroupMbid,"release-group"]];
+      for(const [id,type] of choices.filter(([id])=>id)){
+        try{
+          const art=await musicBrainzService.coverArt(id,type);
+          if(!art.available||!art.front)continue;
+          const thumbs=art.front.thumbnails||{};
+          image=[thumbs["1200"],thumbs.large,thumbs["500"],art.front.image].map(validImage).find(Boolean)||"";
+          if(image)break;
+        }catch(_){}
+      }
+    }
+    if(!image){
+      const sdk=spotifySdk();
+      if(typeof sdk?.search==="function"){
+        try{
+          const response=await sdk.search('album:"'+release.album.replace(/"/g,"")+'" artist:"'+primaryCredit(release.artist).replace(/"/g,"")+'"',["album"],undefined,5);
+          const match=arr(response?.albums?.items).find(item=>norm(item.name)===norm(release.album)&&
+            exactCredit(release.artist,arr(item.artists).map(artist=>artist.name)));
+          image=arr(match?.images).map(item=>validImage(item.url)).find(Boolean)||"";
+          if(image)release.spotifyUrl=match.external_urls?.spotify||"";
+        }catch(_){}
+      }
+    }
+    if(!image)image=await deezerAlbumCover(release.artist,release.album);
+    if(image){coverCache[key]=image;saveCache(CFG.coverCacheKey,coverCache);}
+    return image;
+  });
+}
+async function resolveTrackArtwork(track){
+  return onceMetadata("track-art:"+recordingIdentity(track),async()=>{
+    const key="track:"+recordingIdentity(track);
+    if(validImage(coverCache[key]))return validImage(coverCache[key]);
+    const sdk=spotifySdk();
+    let image="";
+    if(sdk){
+      try{
+        let candidates=[];
+        if(track.spotifyId&&typeof sdk.tracks?.get==="function")candidates=[await sdk.tracks.get(track.spotifyId)];
+        else if(typeof sdk.search==="function"){
+          const response=await sdk.search('track:"'+track.name.replace(/"/g,"")+'" artist:"'+
+            primaryCredit(track.artist).replace(/"/g,"")+'"',["track"],undefined,10);
+          candidates=arr(response?.tracks?.items);
+        }
+        const matches=candidates.filter(item=>norm(item.name)===norm(track.name)&&
+          exactCredit(track.artist,arr(item.artists).map(artist=>artist.name))&&
+          (!track.album||norm(item.album?.name)===norm(track.album)));
+        const albums=[...new Set(matches.map(item=>item.album?.id||item.album?.name).filter(Boolean))];
+        if(albums.length===1)image=matches.flatMap(item=>arr(item.album?.images)).map(item=>validImage(item.url)).find(Boolean)||"";
+      }catch(_){}
+    }
+    if(!image){
+      try{
+        const query='track:"'+track.name.replace(/"/g,"")+'" artist:"'+primaryCredit(track.artist).replace(/"/g,"")+'"';
+        const response=await secondaryJson(CFG.deezerURL+"/search?q="+encodeURIComponent(query)+"&limit=5");
+        const matches=arr(response.data).filter(item=>norm(item.title)===norm(track.name)&&
+          exactCredit(track.artist,[item.artist?.name])&&(!track.album||norm(item.album?.title)===norm(track.album)));
+        const albums=[...new Set(matches.map(item=>item.album?.id||item.album?.title).filter(Boolean))];
+        if(albums.length===1)image=matches.flatMap(item=>[item.album?.cover_xl,item.album?.cover_big]).map(validImage).find(Boolean)||"";
+      }catch(_){}
+    }
+    if(image){coverCache[key]=image;saveCache(CFG.coverCacheKey,coverCache);}
+    return image;
+  });
 }
 
-// NOVO: capa de álbum em alta resolução (somente exportações).
-// Só aceita resultado cujo artista + título coincidam, para nunca
-// trocar a capa por a de outro álbum. "" = sem resultado confiável.
-async function deezerAlbumCover(artist, album) {
-  const key = albumKey(artist, album);
-
-  if (coverCache[key]) return coverCache[key];
-
-  for (let attempt = 0; attempt < 2; attempt++) {
-    try {
-      const q = encodeURIComponent(`artist:"${artist}" album:"${album}"`);
-
-      const response = await window.requestUrl({
-        url: `${CFG.deezerURL}/search/album?q=${q}&limit=5`,
-        method: "GET"
-      });
-
-      const data = JSON.parse(response.text);
-
-      // limite de requisições da Deezer: espera e tenta de novo
-      if (data.error) {
-        await sleep(1500);
-        continue;
-      }
-
-      const wanted = albumKey(artist, album);
-
-      const match = arr(data.data).find(
-        item => albumKey(item.artist?.name, item.title) === wanted
-      );
-
-      const url =
-        validImage(match?.cover_xl) ||
-        validImage(match?.cover_big) ||
-        "";
-
-      if (url) {
-        coverCache[key] = url;
-        saveCache(CFG.coverCacheKey, coverCache);
-      }
-
-      await sleep(CFG.deezerDelay);
-
-      return url;
-    } catch (error) {
-      console.warn("Deezer album:", artist, album, error);
-      return "";
+async function enrichImages(data,active=()=>true,changed=()=>{}) {
+  const priority=new Set(data.tracks.slice(0,30).map(releaseIdentity));
+  const selected=[...data.releases].sort((a,b)=>Number(priority.has(b.key))-Number(priority.has(a.key))||b.scrobbles-a.scrobbles);
+  for(const release of selected.slice(0,60)){
+    if(!active())return;
+    const image=await resolveReportCover(release,data.library);
+    if(!active())return;
+    if(image){
+      release.image=image;
+      for(const track of release.listens)track.image ||= image;
+      for(const album of data.albums)if(releaseIdentity(album)===release.key)album.image ||= image;
+      for(const track of data.tracks)if(release.listens.some(play=>recordingIdentity(play)===recordingIdentity(track)))track.image ||= image;
     }
+    changed();
   }
-
-  return "";
+  for(const track of data.tracks.slice(0,30)){
+    if(!active())return;
+    if(validImage(track.image))continue;
+    const image=await resolveTrackArtwork(track);
+    if(!active())return;
+    if(image){track.image=image;changed();}
+  }
 }
 
 // ============================================================
@@ -448,81 +661,11 @@ function periodLabel() {
 // SCROBBLES
 // ============================================================
 
-function parseTrack(item) {
-  return {
-    artist: textValue(item.artist?.["#text"] || item.artist),
-    album: textValue(item.album?.["#text"] || item.album),
-    name: textValue(item.name),
-    uts: Number(item.date?.uts || 0),
-    image: largestImage(item.image),
-    nowplaying: item["@attr"]?.nowplaying === "true"
-  };
-}
-
-async function getScrobbles(from, to) {
-  const cacheKey=`relatorio-v36-scrobbles:${CFG.lastfmUser}:${from}:${to}`;
-  const isHistoric=to < Math.floor(Date.now()/1000)-3*86400;
-  if(isHistoric){try{const cached=JSON.parse(localStorage.getItem(cacheKey)||"null");if(Array.isArray(cached))return cached;}catch(_){}}
-  const result = [];
-  let truncated = false;
-  const seen = new Set();
-
-  for (let page = 1; page <= CFG.maxPages; page++) {
-    const data = await lastfm("user.getRecentTracks", {
-      user: CFG.lastfmUser,
-      from,
-      to,
-      limit: CFG.pageSize,
-      page
-    });
-
-    const tracks = arr(data.recenttracks?.track);
-
-    if (!tracks.length) break;
-
-    for (const item of tracks) {
-      const track = parseTrack(item);
-
-      if (!track.artist || !track.name || !track.uts || track.nowplaying) continue;
-
-      const id = `${track.uts}::${trackKey(track.artist, track.name)}`;
-
-      if (seen.has(id)) continue;
-
-      seen.add(id);
-      result.push(track);
-    }
-
-    const totalPages = Number(data.recenttracks?.["@attr"]?.totalPages || page);
-
-    if (page >= totalPages) break;
-    if (page === CFG.maxPages) truncated = true;
-  }
-
-  if (truncated) {
-    console.warn("Relatório V3.5: o limite de páginas foi atingido. Os dados podem estar incompletos.");
-    try { new Notice("Last.fm: limite de coleta atingido. Estatísticas podem estar incompletas.", 6500); } catch (_) {}
-  }
-  result.sort((a, b) => a.uts - b.uts);
-  // Apenas períodos históricos completos são armazenados. Nunca guardar consultas truncadas.
-  if(isHistoric && !truncated && result.length < 3500){
-    try {
-      const indexKey="relatorio-v36-cache-index";
-      const index=JSON.parse(localStorage.getItem(indexKey)||"[]");
-      localStorage.setItem(cacheKey,JSON.stringify(result));
-      const updated=[...index.filter(x=>x!==cacheKey),cacheKey];
-      while(updated.length>5){localStorage.removeItem(updated.shift());}
-      localStorage.setItem(indexKey,JSON.stringify(updated));
-    }catch(e){console.warn("Cache Last.fm indisponível:",e);}
-  }
-  return result;
-}
-
-// ============================================================
 // CATÁLOGO
 // ============================================================
 
 function getLibrary() {
+  if (!CFG.mediaDbEnabled) return [];
   const pages = dv.pages().where(page => page.file.path.startsWith(CFG.root + "/"));
 
   const result = [];
@@ -536,7 +679,7 @@ function getLibrary() {
 
     const type = textValue(page.type).toLowerCase();
 
-    const tags = arr(page.file.tags).map(textValue).map(norm);
+    const tags = arr(page.file.tags).map(value=>textValue(value).replace(/^#/,"").toLowerCase());
 
     if (type !== "musicrelease" && !tags.includes("mediadb/music/album")) continue;
 
@@ -550,6 +693,10 @@ function getLibrary() {
       artists,
       album,
       rating: Number(page.personalRating || 0),
+      image:localCover(page.image,path),
+      releaseMbid:mbid(page.releaseMbid || page.musicbrainz_release_id),
+      releaseGroupMbid:mbid(page.releaseGroupMbid || page.musicbrainz_release_group_id ||
+        (page.dataSource === "MusicBrainz API" ? page.id : "")),
       path
     });
   }
@@ -590,6 +737,25 @@ function catalogHas(catalog, artist, album) {
 // CONTAGENS
 // ============================================================
 
+function trackArtistCredits(track){
+  const structured=arr(track.artistCredits);
+  const official=structured.find(credit=>norm(credit.name)===norm(track.artist));
+  const names=official?[official.name]:String(track.artist||"").split(/\s*,\s*|\s+(?:feat\.?|ft\.?|featuring|with)\s+/i);
+  const unique=new Map();
+  for(const raw of names){
+    const name=raw.trim();
+    if(!name)continue;
+    const key=artistKey(name);
+    const credit=structured.find(item=>artistKey(item.name)===key);
+    const index=names.indexOf(raw);
+    unique.set(key,{name,mbid:credit?.mbid||(!structured.length?track.artistMbids?.[index]:"")||""});
+  }
+  return [...unique.values()];
+}
+function trackHasArtist(track,artist){
+  return trackArtistCredits(track).some(credit=>artistKey(credit.name)===artistKey(artist));
+}
+
 function buildCounts(scrobbles) {
   const artists = new Map();
   const artistLabels = new Map();
@@ -597,15 +763,18 @@ function buildCounts(scrobbles) {
   const albums = new Map();
 
   for (const track of scrobbles) {
-    const canonical = artistKey(track.artist);
-    const display = artistLabels.get(canonical) || track.artist;
-    if (!artistLabels.has(canonical)) artistLabels.set(canonical, display);
-    artists.set(display, (artists.get(display) || 0) + 1);
+    for(const credit of trackArtistCredits(track)){
+      const canonical=artistKey(credit.name);
+      const display=artistLabels.get(canonical)||credit.name;
+      artistLabels.set(canonical,display);
+      artists.set(display,(artists.get(display)||0)+1);
+    }
 
-    const tk = trackKey(track.artist, track.name);
+    const tk = recordingIdentity(track);
 
     if (!tracks.has(tk)) {
       tracks.set(tk, {
+        ...track,
         artist: track.artist,
         name: track.name,
         image: track.image,
@@ -618,10 +787,12 @@ function buildCounts(scrobbles) {
 
     if (track.image && !t.image) t.image = track.image;
 
-    const ak = albumKey(track.artist, track.album);
+    if (!track.album) continue;
+    const ak = releaseIdentity(track);
 
     if (!albums.has(ak)) {
       albums.set(ak, {
+        ...track,
         artist: track.artist,
         album: track.album,
         image: track.image,
@@ -674,9 +845,10 @@ function groupSessions(tracks) {
     const gap = (track.uts - previous.uts) / 60;
 
     const sameAlbum =
-      albumKey(track.artist, track.album) === albumKey(previous.artist, previous.album);
+      releaseIdentity(track) === releaseIdentity(previous);
 
-    const compatible = compatibleArtists(track.artist, previous.artist);
+    const compatible = (track.releaseMbid && track.releaseMbid===previous.releaseMbid) ||
+      compatibleArtists(track.artist, previous.artist);
 
     if (gap >= 0 && gap <= CFG.maxSessionGapMinutes && sameAlbum && Boolean(track.album) && Boolean(previous.album) && compatible) {
       current.push(track);
@@ -690,6 +862,7 @@ function groupSessions(tracks) {
 
   return sessions.map(tracks => ({
     tracks,
+    key:releaseIdentity(tracks[0]),
     artist: tracks[0].artist,
     album: tracks[0].album,
     start: tracks[0].uts,
@@ -706,7 +879,7 @@ function analyzeReleases(scrobbles, sessions) {
 
   for (const track of scrobbles) {
     if (!track.album) continue;
-    const key = albumKey(track.artist, track.album);
+    const key = releaseIdentity(track);
 
     if (!map.has(key)) {
       map.set(key, {
@@ -716,7 +889,11 @@ function analyzeReleases(scrobbles, sessions) {
         scrobbles: 0,
         tracks: new Set(),
         sessions: [],
-        image: track.image
+        image: track.image,
+        releaseMbid:track.releaseMbid,
+        releaseGroupMbid:track.releaseGroupMbid,
+        coverArtReleaseMbid:track.coverArtReleaseMbid,
+        listens:[]
       });
     }
 
@@ -729,7 +906,7 @@ function analyzeReleases(scrobbles, sessions) {
   }
 
   for (const session of sessions) {
-    const key = albumKey(session.artist, session.album);
+    const key = session.key;
     const release = map.get(key);
 
     if (release) release.sessions.push(session);
@@ -762,120 +939,349 @@ function analyzeReleases(scrobbles, sessions) {
 }
 
 // Metadados oficiais: sem tracklist validada, nunca declarar álbum completo.
-const releaseMetaCacheKey = "relatorio-musical-release-tracklists-v36";
+const durationCache = loadCache("relatorio-duration-v4");
+const releaseMetaCacheKey = "relatorio-release-tracklists-v4";
 const releaseMetaCache = loadCache(releaseMetaCacheKey);
-async function enrichReleaseMetadata(releases) {
-  for (const release of [...releases].sort((a,b)=>b.scrobbles-a.scrobbles).slice(0,24)) {
-    const key=release.key;
-    let meta=releaseMetaCache[key];
-    if (!meta) {
+
+function spotifySdk() {
+  return CFG.spotifyEnabled && typeof window !== "undefined" ? window.spotifysdk : null;
+}
+function exactCredit(artist, credits) {
+  const wanted = artistKey(primaryCredit(artist));
+  return Boolean(wanted) && artistKey(credits[0]) === wanted;
+}
+async function resolveReportRelease(release) {
+  if (!musicBrainzService) return null;
+  return onceMetadata("release:" + release.key, async () => {
+    const result = await musicBrainzService.resolveListen({
+      artist:release.artist, album:release.album, releaseMbid:release.releaseMbid, releaseGroupMbid:release.releaseGroupMbid
+    });
+    if (result.release?.match !== "confirmed") return null;
+    let entity = result.release.entity;
+    const id = result.album?.releaseMbid;
+    if (id) entity = await musicBrainzService.lookupRelease(id);
+    // A group does not select an edition's tracklist.
+    return {entity, releaseMbid:id || "", releaseGroupMbid:result.album?.releaseGroupMbid || ""};
+  });
+}
+function metadataFromRelease(entity, release) {
+  if (!entity?.media || !release.releaseMbid || norm(entity.title)!==norm(release.album)) return null;
+  const media = arr(entity.media);
+  if (!media.length || media.some(disc => !Array.isArray(disc.tracks) ||
+      disc.tracks.length !== Number(disc["track-count"] || disc.tracks.length))) return null;
+  const tracks = media.flatMap((disc,index) => disc.tracks.map((track,position) => ({
+    name:norm(track.title || track.recording?.title),
+    recordingMbid:mbid(track.recording?.id),
+    durationMs:validDuration(track.length || track.recording?.length),
+    position:String(disc.position || index+1) + ":" + String(track.position || position+1)
+  })));
+  if (!tracks.length || tracks.some(track => !track.name)) return null;
+  return {tracks, title:entity.title, releaseMbid:release.releaseMbid,
+    type:String(entity["release-group"]?.["primary-type"] || "unknown").toLowerCase(),
+    date:entity.date || entity["release-group"]?.["first-release-date"] || "", at:Date.now()};
+}
+function applyReleaseCoverage(release, meta) {
+  if (!meta || meta.releaseMbid !== release.releaseMbid || !Array.isArray(meta.tracks)) return;
+  release.type = meta.type || "unknown";
+  release.releaseDate = meta.date || "";
+  release.officialTrackCount = meta.tracks.length;
+  const positionOf = track => {
+    const matches = meta.tracks.filter(item => track.recordingMbid && item.recordingMbid
+      ? item.recordingMbid === track.recordingMbid : item.name === norm(track.name));
+    // Repeated titles/recordings on a multidisc release are ambiguous.
+    return matches.length === 1 ? matches[0].position : null;
+  };
+  const ratio = tracks => new Set(tracks.map(positionOf).filter(Boolean)).size / meta.tracks.length;
+  release.coverage = ratio(release.listens);
+  release.completeSessions = release.sessions.filter(session => ratio(session.tracks) >= .9).length;
+  for(const play of release.listens){
+    if(play.durationMs)continue;
+    const position=positionOf(play);
+    const duration=meta.tracks.find(track=>track.position===position)?.durationMs;
+    if(validDuration(duration)){play.durationMs=duration;play.durationSource="musicbrainz";}
+  }
+  if (release.completeSessions) release.interaction = "complete";
+  for (const item of meta.tracks) if (item.durationMs && item.recordingMbid) {
+    durationCache[item.recordingMbid] = {durationMs:item.durationMs,source:"musicbrainz"};
+  }
+}
+
+async function enrichMissingAlbums(tracks,active) {
+  if(!musicBrainzService)return false;
+  const groups=new Map();
+  for(const track of tracks){
+    if(track.album||!track.recordingMbid)continue;
+    if(!groups.has(track.recordingMbid))groups.set(track.recordingMbid,[]);
+    groups.get(track.recordingMbid).push(track);
+  }
+  let changed=false;
+  for(const plays of [...groups.values()].slice(0,24)){
+    if(!active())return changed;
+    try{
+      const first=plays[0];
+      const resolved=await musicBrainzService.resolveListen({recordingMbid:first.recordingMbid,
+        track:first.name,artist:first.artist,album:""});
+      if(!active())return changed;
+      if(resolved.release?.match!=="confirmed"||!resolved.album?.title)continue;
+      for(const track of plays){
+        track.album=resolved.album.title;
+        track.releaseMbid ||= resolved.album.releaseMbid;
+        track.releaseGroupMbid ||= resolved.album.releaseGroupMbid;
+        track.coverArtReleaseMbid ||= resolved.album.coverArtReleaseMbid;
+        changed=true;
+      }
+    }catch(_){}
+  }
+  return changed;
+}
+
+async function enrichReleaseMetadata(releases, active = () => true) {
+  if (!musicBrainzService) return;
+  for (const release of [...releases].sort((a,b) => b.scrobbles-a.scrobbles).slice(0,24)) {
+    if (!active()) return;
+    const saved = releaseMetaCache[release.key];
+    if (saved) {
+      release.releaseMbid ||= saved.releaseMbid;
+      applyReleaseCoverage(release,saved); continue;
+    }
+    try {
+      const resolved = await resolveReportRelease(release);
+      if (!active() || !resolved) continue;
+      release.releaseMbid ||= resolved.releaseMbid;
+      release.releaseGroupMbid ||= resolved.releaseGroupMbid;
+      const group=resolved.entity["release-group"] || resolved.entity;
+      release.type=String(group["primary-type"] || "unknown").toLowerCase();
+      release.releaseDate=resolved.entity.date || group["first-release-date"] || "";
+      const meta = metadataFromRelease(resolved.entity, release);
+      if (meta) {
+        releaseMetaCache[release.key] = meta;
+        applyReleaseCoverage(release, meta);
+      }
+    } catch (_) { /* Keep unknown metadata on provider failure. */ }
+  }
+  saveCache(releaseMetaCacheKey, releaseMetaCache);
+  saveCache("relatorio-duration-v4", durationCache);
+}
+
+async function durationForTrack(track) {
+  return onceMetadata("duration:" + recordingIdentity(track), async () => {
+    if (musicBrainzService && track.recordingMbid) {
       try {
-        const info=(await lastfm("album.getInfo",{artist:release.artist,album:release.album,autocorrect:0})).album;
-        if (artistKey(info?.artist) !== artistKey(release.artist) || norm(info?.name) !== norm(release.album)) continue;
-        const tracks=arr(info?.tracks?.track).map(t=>norm(t.name)).filter(Boolean);
-        if (tracks.length < 2 || new Set(tracks).size !== tracks.length) continue;
-        meta={tracks,checkedAt:Date.now()};
-        releaseMetaCache[key]=meta;
-      } catch (_) {continue;}
+        const recording = await musicBrainzService.lookupRecording(track.recordingMbid);
+        const durationMs = validDuration(recording.length);
+        if (durationMs) return {durationMs,source:"musicbrainz"};
+      } catch (_) {}
     }
-    if (!Array.isArray(meta.tracks)||!meta.tracks.length) continue;
-    const allowed=new Set(meta.tracks);
-    release.officialTrackCount=allowed.size;
-    const qualifying=release.sessions.filter(session=>{
-      const heard=new Set(session.tracks.map(t=>norm(t.name)).filter(name=>allowed.has(name)));
-      return heard.size / allowed.size >= .9;
-    });
-    release.completeSessions=qualifying.length;
-    if(qualifying.length) release.interaction="complete";
+    const sdk = spotifySdk();
+    if (sdk) {
+      try {
+        let candidate;
+        if (track.spotifyId && typeof sdk.tracks?.get === "function") candidate = await sdk.tracks.get(track.spotifyId);
+        else if (typeof sdk.search === "function") {
+          const response = await sdk.search('track:"' + track.name.replace(/"/g,"") + '" artist:"' +
+            track.artist.replace(/"/g,"") + '"',["track"],undefined,5);
+          candidate = response?.tracks?.items?.find(item => norm(item.name) === norm(track.name) &&
+            exactCredit(track.artist,arr(item.artists).map(artist=>artist.name)) &&
+            (!track.album || norm(item.album?.name) === norm(track.album)));
+        }
+        const durationMs = validDuration(candidate?.duration_ms);
+        if (durationMs) return {durationMs,source:"spotify"};
+      } catch (_) {}
+    }
+    try {
+      const query = 'track:"' + track.name.replace(/"/g,"") + '" artist:"' + track.artist.replace(/"/g,"") + '"';
+      const response = await secondaryJson(CFG.deezerURL + "/search?q=" + encodeURIComponent(query) + "&limit=5");
+      const candidate = arr(response.data).find(item => norm(item.title) === norm(track.name) &&
+        exactCredit(track.artist,[item.artist?.name]) && (!track.album || norm(item.album?.title) === norm(track.album)));
+      const durationMs = validDuration(Number(candidate?.duration)*1000);
+      if (durationMs) return {durationMs,source:"deezer"};
+    } catch (_) {}
+    return null;
+  });
+}
+async function enrichDurations(tracks, active = () => true, changed = () => {}) {
+  const groups = new Map();
+  for (const track of tracks) {
+    const key = recordingIdentity(track);
+    if (!groups.has(key)) groups.set(key,[]);
+    groups.get(key).push(track);
   }
-  saveCache(releaseMetaCacheKey,releaseMetaCache);
-}
-
-// ============================================================
-// ARTISTAS — IMAGENS
-// ============================================================
-
-function artistPeriod(period) {
-  if (period === "week") return "7day";
-  if (period === "month") return "1month";
-  if (period === "quarter") return "3month";
-  return "12month";
-}
-
-function cleanArtistCache() {
-  let changed = false;
-
-  for (const key of Object.keys(artistCache)) {
-    if (isPlaceholderImage(artistCache[key])) {
-      delete artistCache[key];
-      changed = true;
+  const selected = [...groups.entries()].sort((a,b) => b[1].length-a[1].length);
+  let requests = 0;
+  for (const [key,plays] of selected) {
+    if (!active()) return;
+    let info = plays.find(track => track.durationMs);
+    info = info ? {durationMs:info.durationMs,source:info.durationSource} : durationCache[key];
+    if (!info && requests < 120) {
+      requests++;
+      info = await durationForTrack(plays[0]);
+    }
+    if (!active()) return;
+    if (validDuration(info?.durationMs)) {
+      durationCache[key] = info;
+      for (const track of plays) if (!track.durationMs) {
+        track.durationMs = info.durationMs; track.durationSource = info.source;
+      }
+      changed();
     }
   }
-
-  if (changed) saveCache(CFG.artistCacheKey, artistCache);
+  saveCache("relatorio-duration-v4",durationCache);
 }
 
-async function loadLastFmArtistImages(artists) {
-  try {
-    const data = await lastfm("user.getTopArtists", {
-      user: CFG.lastfmUser,
-      period: artistPeriod(state.period),
-      limit: CFG.artistImageLimit
-    });
-
-    const apiArtists = arr(data.topartists?.artist);
-
-    for (const artist of apiArtists) {
-      const name = textValue(artist.name);
-      const image = largestImage(artist.image);
-
-      if (name && image) artistCache[artistKey(name)] = image;
+function primaryCredit(artist){
+  return String(artist||"").split(/\s*,\s*|\s+(?:feat\.?|ft\.?|featuring|with)\s+/i)[0].trim();
+}
+const spotifyArtistCache=loadCache("relatorio-spotify-artists-v4"+metadataPartition);
+async function spotifyArtistDetails(artist,tracks=[]){
+  const sdk=spotifySdk();
+  if(!sdk)return null;
+  const primary=primaryCredit(artist);
+  const key=artistKey(artist);
+  if(spotifyArtistCache[key])return spotifyArtistCache[key];
+  return onceMetadata("spotify-artist:"+key,async()=>{
+    let id="";
+    // A known Spotify recording links directly to its credited artists.
+    for(const play of tracks.filter(track=>trackHasArtist(track,artist)&&track.spotifyId).slice(0,2)){
+      if(typeof sdk.tracks?.get!=="function")break;
+      try{
+        const recording=await sdk.tracks.get(play.spotifyId);
+        if(norm(recording.name)!==norm(play.name))continue;
+        const credited=arr(recording.artists).find(item=>norm(item.name)===norm(artist)||norm(item.name)===norm(primary));
+        if(credited?.id){id=credited.id;break;}
+      }catch(_){}
     }
-
-    saveCache(CFG.artistCacheKey, artistCache);
-  } catch (error) {
-    console.warn("Last.fm artist images:", error);
-  }
+    if(!id&&musicBrainzService){
+      try{
+        const entity=await identifyArtist(artist,tracks);
+        id=arr(entity?.relations).map(relation=>relation.url?.resource?.match(/^https:\/\/open\.spotify\.com\/artist\/([A-Za-z0-9]{22})/)?.[1]).find(Boolean)||"";
+      }catch(_){}
+    }
+    if(!id&&typeof sdk.search==="function"){
+      try{
+        const response=await sdk.search('artist:"'+primary.replace(/"/g,"")+'"',["artist"],undefined,10);
+        const exact=arr(response?.artists?.items).filter(item=>norm(item.name)===norm(artist)||norm(item.name)===norm(primary));
+        const ids=[...new Set(exact.map(item=>item.id).filter(Boolean))];
+        if(ids.length===1)id=ids[0];
+      }catch(_){}
+    }
+    if(!id||typeof sdk.artists?.get!=="function")return null;
+    try{
+      const entity=await sdk.artists.get(id);
+      if(norm(entity.name)!==norm(artist)&&norm(entity.name)!==norm(primary))return null;
+      const detail={id:entity.id,name:entity.name,genres:arr(entity.genres).filter(tag=>typeof tag==="string"),
+        images:arr(entity.images).map(item=>({url:validImage(item.url)})).filter(item=>item.url),
+        url:entity.external_urls?.spotify||""};
+      spotifyArtistCache[key]=detail;
+      saveCache("relatorio-spotify-artists-v4"+metadataPartition,spotifyArtistCache);
+      return detail;
+    }catch(_){return null;}
+  });
 }
 
-async function loadDeezerFallback(artists) {
-  const missing = artists
-    .slice(0, CFG.artistImageLimit)
-    .filter(([artist]) => !validImage(artistCache[artistKey(artist)]));
-
-  for (let i = 0; i < missing.length; i += CFG.deezerConcurrency) {
-    const batch = missing.slice(i, i + CFG.deezerConcurrency);
-
-    await Promise.all(
-      batch.map(async ([artist]) => {
-        const image = await deezerSearchArtist(artist);
-
-        if (image) artistCache[artistKey(artist)] = image;
-      })
-    );
-
-    saveCache(CFG.artistCacheKey, artistCache);
+async function identifyArtist(artist, tracks) {
+  if (!musicBrainzService) return null;
+  const plays = tracks.filter(track => trackHasArtist(track,artist));
+  const ids = [...new Set(plays.map(track => trackArtistCredits(track).find(credit=>artistKey(credit.name)===artistKey(artist))?.mbid).filter(Boolean))];
+  if (ids.length === 1) {
+    const entity = await musicBrainzService.lookupArtist(ids[0]);
+    if (artistKey(entity.name) === artistKey(artist)||artistKey(entity.name)===artistKey(primaryCredit(artist))) return entity;
+    return null;
   }
+  const results = await musicBrainzService.searchArtists(primaryCredit(artist),5);
+  const exact = results.filter(entity => artistKey(entity.name) === artistKey(artist)||artistKey(entity.name)===artistKey(primaryCredit(artist)));
+  return exact.length === 1 ? musicBrainzService.lookupArtist(exact[0].id) : null;
+}
+async function loadGenres(artists, tracks = [], active = () => true) {
+  const result = new Map();
+  let failures=0,matched=0;
+  const finish=(state,message)=>{
+    const rows=sortedMap(result);
+    rows.status={state,message};
+    return rows;
+  };
+  if(!musicBrainzService&&!spotifySdk())return finish("unavailable","Os gêneros não puderam ser consultados. Prepare o serviço MusicBrainz nas Configurações.");
+  const [major,minor]=String(musicBrainzService?.version||"").split(".").map(Number);
+  if(musicBrainzService&&(major!==1||minor<3)&&!spotifySdk())return finish("unavailable","Atualize o serviço MusicBrainz para a versão 1.3.0 ou compatível nas Configurações.");
+  for (let i=0;i<artists.length;i++) {
+    if (!active()) return [];
+    const [artist,creditedCount] = artists[i];
+    const plays=tracks.filter(track=>trackHasArtist(track,artist));
+    // Artist rankings count each credited artist. Genre shares conserve plays.
+    const share=plays.length?plays.reduce((sum,track)=>sum+1/trackArtistCredits(track).length,0)/plays.length:1;
+    const count=creditedCount*share;
+    const identity = [...new Set(plays.flatMap(track=>trackArtistCredits(track)
+      .filter(credit=>artistKey(credit.name)===artistKey(artist)).map(credit=>credit.mbid).filter(Boolean)))].sort().join(",");
+    const key = identity || "name:" + artistKey(artist);
+    let tags = genreCache[key];
+    if (!tags && i < CFG.genreArtistLimit) {
+      try {
+        const entity = await identifyArtist(artist,tracks);
+        if (!active()) return [];
+        tags = arr(entity?.genres?.length ? entity.genres : entity?.tags)
+          .filter(tag=>Number(tag.count ?? 1)>0).map(tag=>String(tag.name || "")).filter(Boolean);
+        // A release or recording can have genre metadata when its artist has none.
+        if(!tags.length){
+          const play=plays.find(track=>track.releaseMbid||track.recordingMbid);
+          let detail;
+          if(play?.releaseMbid)detail=await musicBrainzService.lookupRelease(play.releaseMbid);
+          else if(play?.recordingMbid)detail=await musicBrainzService.lookupRecording(play.recordingMbid);
+          if(!active())return [];
+          tags=arr(detail?.genres?.length?detail.genres:detail?.tags)
+            .filter(tag=>Number(tag.count ?? 1)>0).map(tag=>String(tag.name||"")).filter(Boolean);
+        }
+        if (tags.length) genreCache[key] = tags;
+      } catch (_) {failures++;}
+      if(!tags?.length){
+        const spotify=await spotifyArtistDetails(artist,tracks);
+        if(!active())return [];
+        if(spotify?.genres?.length){tags=spotify.genres;genreCache[key]=tags;}
+      }
+    }
+    const buckets = [...new Set((tags || []).map(genreBucket))];
+    if (!buckets.length)result.set("Sem gênero identificado",(result.get("Sem gênero identificado") || 0)+count);
+    else {
+      matched+=count;
+      for (const bucket of buckets) result.set(bucket,(result.get(bucket) || 0)+count/buckets.length);
+    }
+  }
+  saveCache(CFG.genreCacheKey,genreCache);
+  if(failures && result.has("Sem gênero identificado"))return finish("partial",matched
+    ? "Parte dos gêneros não pôde ser consultada. Você pode tentar novamente."
+    : "Não foi possível obter gêneros nesta consulta. Tente novamente em alguns instantes.");
+  return finish("ready",matched?"":"Nenhum gênero confiável foi encontrado para os artistas consultados.");
 }
 
-async function loadArtistImages(artists) {
-  cleanArtistCache();
-  await loadLastFmArtistImages(artists);
-  cleanArtistCache();
-  await loadDeezerFallback(artists);
-  cleanArtistCache();
+async function loadArtistImages(artists,tracks=[],active=()=>true,changed=()=>{}) {
+  for(const [artist] of artists.slice(0,CFG.artistImageLimit)){
+    if(!active())return artistCache;
+    const key=artistKey(artist);
+    if(validImage(artistCache[key]))continue;
+    let image="";
+    const spotify=await spotifyArtistDetails(artist,tracks);
+    if(!active())return artistCache;
+    image=arr(spotify?.images).map(item=>validImage(item.url)).find(Boolean)||"";
+    if(!image&&musicBrainzService){
+      try{
+        const entity=await identifyArtist(artist,tracks);
+        const urls=arr(entity?.relations).map(relation=>relation.url?.resource).filter(Boolean);
+        const id=urls.map(url=>url.match(/^https?:\/\/(?:www\.)?deezer\.com\/(?:[a-z]{2}\/)?artist\/(\d+)/)?.[1]).find(Boolean);
+        if(id){
+          const result=await secondaryJson(CFG.deezerURL+"/artist/"+id);
+          image=validImage(result.picture_xl)||validImage(result.picture_big);
+        }
+      }catch(_){}
+    }
+    if(active()&&image){artistCache[key]=image;changed(key,image);}
+  }
+  saveCache(CFG.artistCacheKey,artistCache);
   return artistCache;
 }
-
-// ============================================================
-// GÊNEROS
-// ============================================================
 
 function genreBucket(tag) {
   const t = norm(tag);
 
   if (/hip hop|hip-hop|rap|trap/.test(t)) return "Hip-Hop / Rap";
-  if (/r&b|rnb|soul|neo soul|funk/.test(t)) return "R&B / Soul";
+  if (/r and b|rnb|soul|neo soul|funk/.test(t)) return "R&B / Soul";
   if (/rock|metal|punk|grunge/.test(t)) return "Rock / Metal";
   if (/pop|dance pop|electropop/.test(t)) return "Pop";
   if (/electronic|electronica|house|techno|edm|ambient/.test(t)) return "Eletrônica";
@@ -886,45 +1292,6 @@ function genreBucket(tag) {
   return "Outros";
 }
 
-async function loadGenres(artists) {
-  const selected = artists.slice(0, CFG.genreArtistLimit);
-
-  const result = new Map();
-
-  const missing = selected.filter(([artist]) => !genreCache[artistKey(artist)]);
-
-  for (const [artist, count] of selected) {
-    const tags = genreCache[artistKey(artist)];
-
-    if (!tags) continue;
-
-    for (const bucket of new Set(tags.map(genreBucket))) {
-      result.set(bucket, (result.get(bucket) || 0) + count);
-    }
-  }
-
-  for (const [artist, count] of missing) {
-    try {
-      const data = await lastfm("artist.getTopTags", { artist, limit: 6 });
-
-      const tags = arr(data.toptags?.tag)
-        .map(tag => textValue(tag.name))
-        .filter(Boolean);
-
-      genreCache[artistKey(artist)] = tags;
-
-      for (const bucket of new Set(tags.map(genreBucket))) {
-        result.set(bucket, (result.get(bucket) || 0) + count);
-      }
-    } catch (_) {}
-  }
-
-  saveCache(CFG.genreCacheKey, genreCache);
-
-  return sortedMap(result);
-}
-
-// ============================================================
 // EVOLUÇÃO
 // ============================================================
 
@@ -953,13 +1320,16 @@ function evolution(scrobbles) {
 // ============================================================
 
 function listeningTime(scrobbles) {
-  // Sem duração por faixa no user.getRecentTracks, estimativa explícita de 3 min/scrobble.
-  const seconds = scrobbles.length * ESTIMATED_SECONDS_PER_SCROBBLE;
-
-  return { estimated: seconds, known: 0 };
+  let seconds=0, known=0;
+  for (const track of scrobbles) {
+    const duration=validDuration(track.durationMs);
+    seconds += duration ? duration/1000 : ESTIMATED_SECONDS_PER_SCROBBLE;
+    if (duration) known++;
+  }
+  return {estimated:seconds, known, unknown:scrobbles.length-known,
+    coverage:scrobbles.length ? known/scrobbles.length : 0};
 }
 
-// ============================================================
 // CSS
 // ============================================================
 
@@ -1243,7 +1613,7 @@ function panel(root, title, subtitle) {
   return box;
 }
 
-function addImage(root, url, cls) {
+function addImage(root, url, cls, recover) {
   const valid = validImage(url);
 
   if (!valid) return null;
@@ -1252,7 +1622,12 @@ function addImage(root, url, cls) {
 
   img.src = valid;
   img.loading = "lazy";
-  img.onerror = () => {
+  img.onerror = async () => {
+    failedImageUrls.add(img.src);
+    try{
+      const next=validImage(recover?await recover():"");
+      if(next&&img.isConnected){img.src=next;return;}
+    }catch(_){}
     img.remove();
   };
 
@@ -1290,7 +1665,9 @@ function renderOverview(root, data) {
     ["Artista mais ouvido", data.artists[0]?.[0] || "—"],
     ["Faixa mais ouvida", data.tracks[0] ? `${data.tracks[0].artist} — ${data.tracks[0].name}` : "—"],
     ["Álbum mais ouvido", data.albums[0] ? `${data.albums[0].artist} — ${data.albums[0].album}` : "—"],
-    ["Tempo estimado", formatEstimatedMinutes(data.listening.estimated)]
+    ["Tempo estimado", formatEstimatedMinutes(data.listening.estimated)],
+    ["Durações conhecidas",`${data.listening.known} reproduções · ${pct(data.listening.coverage)} de cobertura`],
+    ["Durações estimadas",`${data.listening.unknown} reproduções · 3 min por reprodução`]
   ];
 
   for (const [label, value] of items) {
@@ -1301,6 +1678,8 @@ function renderOverview(root, data) {
     info.createDiv({ cls: "row-title", text: value });
   }
 
+  summary.createDiv({cls:"section-subtitle",text:"O total estima a escuta pela duração das faixas. O registro de uma reprodução não comprova execução integral."});
+  renderActivity(root,data);
   renderEvolution(root, data);
 }
 
@@ -1348,15 +1727,19 @@ function renderArtists(root, data) {
 
     const row = list.createDiv({ cls: "row" });
 
-    const image = data.artistImages[artistKey(artist)];
-
-    addImage(row, image, "artist-cover");
+    const photo=validImage(data.artistImages[artistKey(artist)]);
+    const fallback=bestAlbumOf(data,artist);
+    const image=photo||fallback?.image;
+    const source=spotifyArtistCache[artistKey(artist)];
+    const linked=photo&&source?.images?.some(item=>item.url===photo)&&/^https:\/\/open\.spotify\.com\/artist\//.test(source.url||"");
+    const picture=linked?row.createEl("a",{attr:{"aria-label":"Abrir "+artist+" no Spotify"}}):row;
+    if(linked){picture.href=source.url;picture.target="_blank";picture.rel="noopener noreferrer";}
+    addImage(picture,image,"artist-cover",async()=>fallback?.image||"");
 
     const info = row.createDiv({ cls: "row-info" });
 
     info.createDiv({ cls: "row-title", text: artist });
-    info.createDiv({ cls: "row-subtitle", text: `${count} scrobbles` });
-
+    info.createDiv({ cls: "row-subtitle", text: `${count} scrobbles${!photo&&fallback?.image ? " · capa de "+fallback.album : ""}` });
     row.createDiv({ cls: "row-count", text: `#${i + 1}` });
   }
 }
@@ -1366,14 +1749,20 @@ function renderArtists(root, data) {
 // ============================================================
 
 function renderTracks(root, data) {
-  const box = panel(root, "Faixas mais ouvidas", "Capas em alta resolução quando fornecidas pelo Last.fm");
+  const box = panel(root, "Faixas mais ouvidas", "Capas disponíveis para as faixas do período");
 
   const list = box.createDiv({ cls: "track-list" });
 
   for (const track of data.tracks.slice(0, 30)) {
     const row = list.createDiv({ cls: "row" });
 
-    addImage(row, track.image, "row-cover");
+    addImage(row,track.image,"row-cover",async()=>{
+      const release=data.releases.find(item=>item.key===releaseIdentity(track))||
+        {...track,key:releaseIdentity(track)};
+      const image=await resolveReportCover({...release,image:""},data.library)||await resolveTrackArtwork(track);
+      if(image)track.image=image;
+      return image;
+    });
 
     const info = row.createDiv({ cls: "row-info" });
 
@@ -1426,56 +1815,36 @@ function renderAlbums(root, data) {
 // ACERVO
 // ============================================================
 
-function renderCatalog(root, data) {
-  const box = panel(root, "Relação com o acervo", "Como sua escuta se relaciona com Musicas/");
-
-  const stats = box.createDiv({ cls: "stats" });
-
-  stat(stats, data.catalog.total, "Álbuns no acervo");
-  stat(stats, data.catalog.heard, "Ouvidos");
-  stat(stats, data.catalog.new, "Fora do acervo");
-  stat(stats, data.catalog.rate, "Correspondência no período");
-
-  const playedCatalog = new Set(data.releases.filter(x=>x.inCatalog).map(x=>x.key)).size;
-  const totalScrobbles=data.releases.reduce((n,x)=>n+x.scrobbles,0);
-  const catalogScrobbles=data.releases.filter(x=>x.inCatalog).reduce((n,x)=>n+x.scrobbles,0);
-  const summary=box.createDiv({cls:"section-subtitle",text:`Escutas em lançamentos catalogados: ${totalScrobbles?pct(catalogScrobbles/totalScrobbles):"0%"}. Lançamentos do acervo ouvidos: ${data.catalog.total?pct(playedCatalog/data.catalog.total):"0%"}.`});
-  const missing=data.releases.filter(x=>!x.inCatalog).sort((a,b)=>b.scrobbles-a.scrobbles).slice(0,12);
-  if(missing.length){const section=box.createEl("details",{cls:"nr-missing"});section.createEl("summary",{text:`Não catalogados (${data.releases.filter(x=>!x.inCatalog).length})`});for(const r of missing){section.createDiv({text:`${r.album} — ${r.artist} · ${r.scrobbles} scrobbles`});}}
-  const list = box.createDiv({ cls: "artist-list" });
-
-  const groups = [
-    ["Álbum completo", "complete"],
-    ["Sessão de álbum", "session"],
-    ["Exploração", "exploration"],
-    ["Contato", "contact"],
-    ["Faixa isolada", "isolated"]
-  ];
-
-  for (const [label, key] of groups) {
-    const count = data.releases.filter(x => x.interaction === key).length;
-
-    const row = list.createDiv({ cls: "row" });
-
-    row.createDiv({ cls: "row-info", text: label });
-    row.createDiv({ cls: "row-count", text: String(count) });
-  }
-}
-
 // ============================================================
 // GÊNEROS
 // ============================================================
 
 function renderGenres(root, data) {
-  const box = panel(root, "Gêneros", "Participação percentual estimada das tags; um artista pode pertencer a vários gêneros");
+  const box = panel(root, "Gêneros", "Reproduções distribuídas proporcionalmente entre gêneros conhecidos; dados ausentes aparecem separadamente");
 
-  if (!data.genres.length) {
-    box.createDiv({ cls: "empty", text: "Os gêneros ainda não foram carregados." });
+  const status=data.genreStatus||data.genres.status;
+  if(status?.state==="loading"){
+    box.createDiv({cls:"empty",text:"Carregando gêneros..."});
     return;
   }
+  if(status?.message)box.createDiv({cls:"section-subtitle",text:status.message});
+  if(status?.state==="unavailable"||status?.state==="partial"){
+    const retry=box.createEl("button",{text:"Tentar novamente"});
+    retry.onclick=async()=>{
+      retry.disabled=true;
+      data.genreStatus={state:"loading"};
+      renderTab(root,data);
+      const genres=await loadGenres(data.artists,data.scrobbles,()=>root.isConnected);
+      if(!root.isConnected)return;
+      data.genres=genres;data.genreStatus=genres.status;
+      renderTab(root,data);
+    };
+  }
+  if(!data.genres.length)return;
+  if(status?.state==="partial" && data.genres.every(([genre])=>genre==="Sem gênero identificado"))return;
 
   const max = data.genres[0][1];
-  const total = data.genres.reduce((sum, item) => sum + item[1], 0);
+  const total = data.scrobbles.length;
 
   const bars = box.createDiv({ cls: "bars" });
 
@@ -1497,33 +1866,30 @@ function renderGenres(root, data) {
 // INSIGHTS
 // ============================================================
 
-function renderInsights(root, data) {
-  const box = panel(root,"Insights","Padrões de escuta do período selecionado");
-  const plays = data.scrobbles.length;
-  const uniqueTracks = new Set(data.scrobbles.map(t=>trackKey(t.artist,t.name))).size;
-  const topFive = data.artists.slice(0,5).reduce((sum,[,n])=>sum+n,0);
-  const stats = box.createDiv({cls:"stats"});
-  stat(stats, plays ? pct(uniqueTracks/plays) : "0%","Diversidade de faixas");
-  stat(stats, plays ? pct(topFive/plays) : "0%","Concentração Top 5");
-  stat(stats, uniqueTracks,"Faixas diferentes");
-  stat(stats, data.releases.filter(x=>x.interaction==="complete").length,"Sessões completas identificadas");
-  const hours = new Array(24).fill(0), days = new Array(7).fill(0);
-  for (const t of data.scrobbles) {const d=new Date(t.uts*1000);hours[d.getHours()]++;days[(d.getDay()+6)%7]++;}
-  const dayNames=["Segunda","Terça","Quarta","Quinta","Sexta","Sábado","Domingo"];
-  const maxDay=Math.max(...days),maxHour=Math.max(...hours);
+function renderActivity(root,data){
+  const box=panel(root,"Padrões de escuta","Dias e horários no fuso local do dispositivo");
+  const hours=new Array(24).fill(0),days=new Array(7).fill(0);
+  for(const track of data.scrobbles){
+    const date=new Date(track.uts*1000);
+    hours[date.getHours()]++;
+    days[(date.getDay()+6)%7]++;
+  }
+  const names=["Segunda","Terça","Quarta","Quinta","Sexta","Sábado","Domingo"];
+  const day=Math.max(...days),hour=Math.max(...hours);
   const list=box.createDiv({cls:"artist-list"});
-  const items=[
-    ["Dia com mais escutas",maxDay ? `${dayNames[days.indexOf(maxDay)]} · ${maxDay}` : "—"],
-    ["Horário de maior atividade",maxHour ? `${String(hours.indexOf(maxHour)).padStart(2,"0")}:00 · ${maxHour}` : "—"],
-    ["Faixa mais recorrente",data.tracks[0] ? `${data.tracks[0].name} · ${data.tracks[0].count} plays` : "—"],
-    ["Tempo estimado",formatEstimatedMinutes(data.listening.estimated)]
-  ];
-  for(const [label,value] of items){const row=list.createDiv({cls:"row"});row.createDiv({cls:"row-info",text:label});row.createDiv({cls:"row-count",text:String(value)});}
-  box.createDiv({cls:"section-subtitle",text:"Diversidade = faixas distintas ÷ scrobbles. Os horários seguem o fuso local do dispositivo."});
+  for(const [label,value] of [
+    ["Dia com mais escutas",day?names[days.indexOf(day)]+" · "+day:"—"],
+    ["Horário de maior atividade",hour?String(hours.indexOf(hour)).padStart(2,"0")+":00 · "+hour:"—"]
+  ]){
+    const row=list.createDiv({cls:"row"});
+    row.createDiv({cls:"row-info",text:label});
+    row.createDiv({cls:"row-count",text:value});
+  }
 }
 
 // ============================================================
 // TABS
+
 // ============================================================
 
 function renderTab(root, data) {
@@ -1534,9 +1900,8 @@ function renderTab(root, data) {
   else if (state.tab === "tracks") renderTracks(root, data);
   else if (state.tab === "albums") renderAlbums(root, data);
   else if (state.tab === "topster") renderTopster(root, data);
-  else if (state.tab === "catalog") renderCatalog(root, data);
   else if (state.tab === "genres") renderGenres(root, data);
-  else renderInsights(root, data);
+  else renderOverview(root,data);
 }
 
 // ============================================================
@@ -1708,8 +2073,13 @@ function themeFromImage(img) {
   };
 }
 
-// Capa do álbum: Deezer em alta resolução (se ligado) ou imagem do Last.fm.
+// Capa do álbum: Deezer em alta resolução (se ligado) ou imagem do ListenBrainz.
 async function albumCoverImage(artist, album, fallbackUrl, hq = true) {
+  if(validImage(fallbackUrl)){
+    const preferred=hq ? fallbackUrl.replace(/-500\.jpg$/,"-1200.jpg") : fallbackUrl;
+    const loaded=await loadImage(preferred);
+    if(loaded)return loaded;
+  }
   if (hq && album) {
     const url = await deezerAlbumCover(artist, album);
 
@@ -1723,11 +2093,9 @@ async function albumCoverImage(artist, album, fallbackUrl, hq = true) {
 }
 
 function bestAlbumOf(data, artist) {
-  const key = artistKey(artist);
-
   return (
     data.releases
-      .filter(r => r.album && artistKey(r.artist) === key)
+      .filter(r => r.album && (r.listens||[]).some(track=>trackHasArtist(track,artist)))
       .sort((a, b) => b.scrobbles - a.scrobbles)[0] || null
   );
 }
@@ -2073,14 +2441,14 @@ function showMobileShareDialog(blob, filename) {
       if (typeof app?.openWithDefaultApp !== "function") throw new Error("Abertura externa indisponível.");
       if (typeof app?.vault?.createBinary !== "function") throw new Error("Gravação de PNG indisponível.");
       // Método já validado no Android: não alterar o caminho nem a abertura.
-      const dir = "Musicas/Exportacoes/Temporarios";
+      const dir = CFG.root+"/Exportacoes/Temporarios";
       if (!app.vault.getAbstractFileByPath("Musicas/Exportacoes")) await app.vault.createFolder("Musicas/Exportacoes");
       if (!app.vault.getAbstractFileByPath(dir)) await app.vault.createFolder(dir);
       const clean = filename.replace(/[^a-zA-Z0-9._-]/g, "_");
       const path = `${dir}/${Date.now()}-${clean}`;
       created = await app.vault.createBinary(path, await blob.arrayBuffer());
       await app.openWithDefaultApp(created.path);
-      status.textContent = "Imagem aberta no aplicativo externo. Use a opção de compartilhar ou salvar dele. Uma cópia permanece em Musicas/Exportacoes/Temporarios.";
+      status.textContent = "Imagem aberta no aplicativo externo. Use a opção de compartilhar ou salvar dele. Uma cópia permanece na pasta de exportações do acervo.";
     } catch (error) {
       status.textContent = `Não foi possível abrir: ${error?.message || String(error)}` + (created ? ` Arquivo mantido: ${created.path}` : "");
       console.error("Relatório Musical — abertura externa:", error);
@@ -2135,17 +2503,14 @@ function fileSlug(text) {
 
 // Carrega o que o relatório normalmente busca em segundo plano.
 async function ensureExportData(data) {
-  if (!Object.keys(data.artistImages || {}).length) {
-    try { data.artistImages = await loadArtistImages(data.artists); } catch (_) {}
-  }
-
-  if (!(data.genres || []).length) {
-    try { data.genres = await loadGenres(data.artists); } catch (_) {}
-  }
+  if(data.enrichment)await data.enrichment;
+  if(data.imagesReady)await data.imagesReady;
+  if(data.genresReady)await data.genresReady;
+  if(!(data.genres||[]).length)data.genres=await loadGenres(data.artists,data.scrobbles);
 }
 
 function buildWrappedModel(data) {
-  const bounds = periodBounds(state.period);
+  const bounds = data.bounds;
   const total = data.scrobbles.length;
 
   const days = new Map();
@@ -2181,6 +2546,8 @@ function buildWrappedModel(data) {
     tracksCount: data.tracks.length,
     releasesCount: data.releases.length,
     listening: data.listening.estimated,
+    durationKnown:data.listening.known,
+    durationUnknown:data.listening.unknown,
     activeDays: days.size,
     daysInPeriod,
     avgPerDay: total / daysInPeriod,
@@ -2190,7 +2557,7 @@ function buildWrappedModel(data) {
     artists: data.artists.slice(0, CFG.exportArtistLimit),
     tracks: data.tracks.slice(0, CFG.exportTrackLimit),
     genres,
-    genresTotal: genres.reduce((s, g) => s + g[1], 0),
+    genresTotal: total,
     evolution: data.evolution,
     complete: countOf("complete"),
     session: countOf("session"),
@@ -2273,7 +2640,7 @@ function buildWrappedSections(m, a, theme, W, M, CW) {
     draw(ctx, y) {
       drawText(ctx, "RELATÓRIO MUSICAL", M, y + 24, { size: 16, weight: 800, color: theme.accent, spacing: 5 });
       drawText(ctx, periodLabel(), M, y + 106, { size: 88, weight: 800, maxWidth: CW });
-      drawText(ctx, `${m.range}  ·  @${CFG.lastfmUser}  ·  Last.fm`, M, y + 152, {
+      drawText(ctx, `${m.range}  ·  @${CFG.listenBrainzUser}  ·  ListenBrainz · tempo estimado`, M, y + 152, {
         size: 22,
         weight: 500,
         color: PAL.muted,
@@ -2691,25 +3058,27 @@ async function exportWrapped(data, button, copyOnly = false) {
     ctx.fillStyle = PAL.line;
     ctx.fillRect(M, H - 78, CW, 1);
 
-    drawText(ctx, `RELATÓRIO MUSICAL  ·  @${CFG.lastfmUser}`, M, H - 40, {
+    drawText(ctx, `RELATÓRIO MUSICAL  ·  @${CFG.listenBrainzUser}`, M, H - 40, {
       size: 14,
       weight: 800,
       color: PAL.faint,
       spacing: 2
     });
 
-    drawText(ctx, `Last.fm  ·  gerado em ${new Date().toLocaleDateString("pt-BR")}`, W - M, H - 40, {
+    drawText(ctx, `ListenBrainz · ${data.collection.complete ? "período coletado" : "DADOS INCOMPLETOS"} · duração conhecida em ${pct(data.listening.coverage)}`, W - M, H - 40, {
       size: 14,
       weight: 500,
       color: PAL.faint,
       align: "right"
     });
 
+    drawText(ctx,`Tempo estimado · ${model.durationKnown} reproduções com duração conhecida · ${model.durationUnknown} estimadas em 3 min · execução integral não comprovada`,
+      M,H-18,{size:12,color:PAL.faint,maxWidth:CW});
     const blob = await canvasToBlob(canvas);
 
     if (!blob) throw new Error("Não foi possível gerar o PNG.");
 
-    const saved = copyOnly ? (await copyExportImage(blob), {method:"copy"}) : await saveExportBlob(blob, `relatorio-musical-${fileSlug(periodLabel())}.png`);
+    const saved = copyOnly ? (await copyExportImage(blob), {method:"copy"}) : await saveExportBlob(blob, `relatorio-musical-${fileSlug(rangeText(data.bounds))}.png`);
 
     if (saved.method === "cancelled") { button.textContent = "Exportação cancelada"; restore(1800); return; }
     button.textContent = saved.method === "copy" ? "✓ Imagem copiada" : "✓ Imagem exportada";
@@ -2867,7 +3236,7 @@ function renderTopsterCanvas(items, images, opts, meta) {
     color: T.text,
     maxWidth: W - 2 * M
   });
-  drawText(ctx, `${meta.range}  ·  @${CFG.lastfmUser}  ·  Last.fm`, M, M + 144, {
+  drawText(ctx, `${meta.range}  ·  @${CFG.listenBrainzUser}  ·  ListenBrainz · tempo estimado`, M, M + 144, {
     size: 22,
     weight: 500,
     color: T.muted,
@@ -2952,20 +3321,22 @@ function renderTopsterCanvas(items, images, opts, meta) {
   }
 
   // rodapé
-  drawText(ctx, `RELATÓRIO MUSICAL  ·  @${CFG.lastfmUser}`, M, H - 38, {
+  drawText(ctx, `RELATÓRIO MUSICAL  ·  @${CFG.listenBrainzUser}`, M, H - 38, {
     size: 15,
     weight: 800,
     color: T.muted,
     spacing: 2
   });
 
-  drawText(ctx, `Last.fm  ·  gerado em ${new Date().toLocaleDateString("pt-BR")}`, W - M, H - 38, {
+  drawText(ctx, `ListenBrainz · ${meta.complete ? "período coletado" : "DADOS INCOMPLETOS"} · duração conhecida em ${pct(meta.coverage)}`, W - M, H - 38, {
     size: 15,
     weight: 500,
     color: T.muted,
     align: "right"
   });
 
+  drawText(ctx,"Estimativa baseada na duração das faixas; execução integral não comprovada.",M,H-16,
+    {size:12,color:T.muted,maxWidth:W-2*M});
   return canvas;
 }
 
@@ -3008,7 +3379,7 @@ function renderTopster(root, data) {
     };
   }
 
-  const isCurrent = mySeq => token === topsterToken && mySeq === seq;
+  const isCurrent = mySeq => token === topsterToken && mySeq === seq && root.isConnected;
 
   function choice(label, key, options) {
     const row = controls.createDiv({ cls: "tp-row" });
@@ -3075,7 +3446,7 @@ function renderTopster(root, data) {
       status.setText("Preparando...");
 
       if (opts.source === "artists" && !Object.keys(data.artistImages || {}).length) {
-        data.artistImages = await loadArtistImages(data.artists);
+        data.artistImages = await loadArtistImages(data.artists,data.scrobbles);
         if (!isCurrent(mySeq)) return;
       }
 
@@ -3095,7 +3466,8 @@ function renderTopster(root, data) {
       if (!isCurrent(mySeq)) return;
 
       const canvas = renderTopsterCanvas(items, images, opts, {
-        range: rangeText(periodBounds(state.period))
+        complete:data.collection.complete,coverage:data.listening.coverage,
+        range: rangeText(data.bounds)
       });
 
       currentCanvas = canvas;
@@ -3130,7 +3502,7 @@ function renderTopster(root, data) {
 
       const saved = await saveExportBlob(
         blob,
-        `topster-${topsterOpts.source}-${topsterOpts.size}x${topsterOpts.size}-${fileSlug(periodLabel())}.png`
+        `topster-${topsterOpts.source}-${topsterOpts.size}x${topsterOpts.size}-${fileSlug(rangeText(data.bounds))}.png`
       );
 
 
@@ -3169,7 +3541,10 @@ function render(root, data) {
 
   heroMain.createEl("h1", { text: "RELATÓRIO MUSICAL" });
 
-  heroMain.createDiv({ cls: "subtitle", text: `${periodLabel()} · Last.fm` });
+  heroMain.createDiv({ cls: "subtitle", text: `${periodLabel()} · ListenBrainz` });
+  if(!data.collection.complete)heroMain.createDiv({cls:"section-subtitle",text:data.collection.warning || "Dados incompletos."});
+  const refresh=heroMain.createEl("button",{text:"Atualizar dados"});
+  refresh.onclick=()=>build(root,{force:true});
 
   // --------------------------------------------------------
   // BOTÃO DE EXPORTAÇÃO
@@ -3191,7 +3566,7 @@ function render(root, data) {
 
   const cleanup = heroActions.createEl("button",{text:"Limpar temporários",cls:"nr-cleanup"});
   cleanup.onclick = async () => {
-    const folder=app.vault.getAbstractFileByPath("Musicas/Exportacoes/Temporarios");
+    const folder=app.vault.getAbstractFileByPath(CFG.root+"/Exportacoes/Temporarios");
     const files=(folder?.children||[]).filter(f=>/^\d{13}-.*\.png$/i.test(f.name));
     if(!files.length){new Notice("Nenhum PNG temporário encontrado.",3000);return;}
     const confirmed=window.confirm(`Excluir ${files.length} PNG(s) temporário(s) do Relatório? Esta ação não pode ser desfeita.`);
@@ -3279,9 +3654,7 @@ function render(root, data) {
     ["tracks", "Músicas"],
     ["albums", "Álbuns"],
     ["topster", "Topster"],
-    ["catalog", "Acervo"],
-    ["genres", "Gêneros"],
-    ["insights", "Insights"]
+    ["genres", "Gêneros"]
   ];
 
   const content = root.createDiv();
@@ -3311,8 +3684,11 @@ function render(root, data) {
 // BUILD
 // ============================================================
 
+const reportRun={};
+const reportRuns=globalThis.__ntnReportRuns ||= new WeakMap();
+reportRuns.set(dv.container,reportRun);
 let reportBuildToken = 0;
-async function build(root) {
+async function build(root, {force = false} = {}) {
   const myBuildToken = ++reportBuildToken;
   root.empty();
 
@@ -3329,10 +3705,12 @@ async function build(root) {
 
     const bounds = periodBounds(state.period);
 
-    const scrobbles = await getScrobbles(bounds.from, bounds.to);
-    if (myBuildToken !== reportBuildToken) return;
-
-    const library = getLibrary();
+    const active=()=>myBuildToken===reportBuildToken && reportRuns.get(root)===reportRun;
+    const collection=await getScrobbles(bounds.from,bounds.to,{force,active});
+    if(!active())return;
+    const scrobbles=collection.tracks;
+    const library=getLibrary();
+    for(const track of scrobbles)track.image=localAlbumImage(track,library)||track.image;
 
     const catalog = buildCatalog(library);
 
@@ -3352,6 +3730,9 @@ async function build(root) {
 
     const data = {
       scrobbles,
+      collection,
+      bounds,
+      period:state.period,
       sessions,
       library,
       releases,
@@ -3360,6 +3741,7 @@ async function build(root) {
       albums: counts.albums,
       artistImages: {},
       genres: [],
+      genreStatus:{state:"loading"},
       evolution: evolution(scrobbles),
       listening: listeningTime(scrobbles),
       catalog: {
@@ -3382,43 +3764,59 @@ async function build(root) {
 
     const content = root.querySelector(".music-report > div:last-child");
 
-    enrichReleaseMetadata(data.releases).then(()=>{
-      if(myBuildToken!==reportBuildToken)return;
-      if(["albums","catalog","insights"].includes(state.tab))renderTab(content,data);
-    }).catch(e=>console.warn("Metadados de álbuns:",e));
-
-    // ====================================================
-    // IMAGENS DOS ARTISTAS
-    // ====================================================
-
-    loadArtistImages(data.artists)
-      .then(images => {
-        if (myBuildToken !== reportBuildToken) return;
-        data.artistImages = images;
-
-        if (state.tab === "artists") renderTab(content, data);
-      })
-      .catch(error => {
-        console.warn("Relatório V3 — artistas:", error);
+    const updateTab=()=>{
+      if(!active()||!content?.isConnected)return;
+      // Editing a Topster form must not be interrupted by enrichment.
+      if(state.tab!=="topster")renderTab(content,data);
+    };
+    data.releasesReady=(async()=>{
+      if(await enrichMissingAlbums(scrobbles,active)){
+        if(!active())return;
+        const revised=buildCounts(scrobbles);
+        data.artists=revised.artists;data.albums=revised.albums;data.tracks=revised.tracks;
+        data.sessions=groupSessions(scrobbles);
+        data.releases=analyzeReleases(scrobbles,data.sessions);
+        for(const release of data.releases)release.inCatalog=catalogHas(catalog,release.artist,release.album);
+        data.catalog.heard=data.releases.filter(release=>release.inCatalog).length;
+        data.catalog.new=data.releases.length-data.catalog.heard;
+        data.catalog.rate=data.releases.length?pct(data.catalog.heard/data.releases.length):"0%";
+        updateTab();
+      }
+      await enrichReleaseMetadata(data.releases,active);
+      if(active())updateTab();
+    })().catch(()=>{});
+    data.enrichment=(async()=>{
+      await data.releasesReady;
+      if(!active())return;
+      let lastDurationRender=0;
+      await enrichDurations(scrobbles,active,()=>{
+        data.listening=listeningTime(scrobbles);
+        if(Date.now()-lastDurationRender>1000){lastDurationRender=Date.now();updateTab();}
       });
+      if(!active())return;
+      data.listening=listeningTime(scrobbles);
+      updateTab();
+    })().catch(()=>{});
+    data.imagesReady=data.releasesReady.then(()=>active()?enrichImages(data,active,updateTab):null).catch(()=>{});
+    loadArtistImages(data.artists,scrobbles,active,(key,image)=>{
+      if(!active())return;
+      data.artistImages[key]=image;
+      if(state.tab==="artists")updateTab();
+    }).then(images=>{
+      if(!active())return;
+      Object.assign(data.artistImages,images);
+      if(state.tab==="artists")updateTab();
+    }).catch(()=>{});
+    data.genresReady=loadGenres(data.artists,scrobbles,active).then(genres=>{
+      if(!active())return;
+      data.genres=genres;
+      data.genreStatus=genres.status;
+      if(state.tab==="genres")updateTab();
+    }).catch(()=>{});
 
-    // ====================================================
-    // GÊNEROS
-    // ====================================================
-
-    loadGenres(data.artists)
-      .then(genres => {
-        if (myBuildToken !== reportBuildToken) return;
-        data.genres = genres;
-
-        if (state.tab === "genres") renderTab(content, data);
-      })
-      .catch(error => {
-        console.warn("Relatório V3 — gêneros:", error);
-      });
   } catch (error) {
-    if (myBuildToken !== reportBuildToken) return;
-    console.error("Relatório Musical V3.6:", error);
+    if (myBuildToken !== reportBuildToken || reportRuns.get(root)!==reportRun) return;
+    console.error("Relatório Musical V4: falha na geração.");
 
     root.empty();
 
@@ -3431,7 +3829,7 @@ async function build(root) {
     box.createDiv({ cls: "section-subtitle", text: error?.message || String(error) });
 
     // Recuperação sem recarregar o Obsidian: os controles continuam acessíveis
-    // mesmo quando as datas ou a consulta ao Last.fm são inválidas.
+    // mesmo quando as datas ou a consulta ao ListenBrainz são inválidas.
     const recovery = root.createDiv({ cls: "periods" });
     recovery.setAttribute("aria-label", "Escolher outro período após erro");
     for (const [key, label] of Object.entries(PERIODS)) {
@@ -3456,7 +3854,7 @@ async function build(root) {
       };
     }
     const retry = root.createDiv({ cls: "nr-custom-range" });
-    retry.createEl("button", { cls: "nr-apply", text: "Tentar novamente" }).onclick = () => build(root);
+    retry.createEl("button", { cls: "nr-apply", text: "Tentar novamente" }).onclick = () => build(root,{force:true});
     if (state.period === "custom") {
       const hint = root.createDiv({ cls: "section-subtitle", text: "Se o intervalo personalizado estiver inválido, selecione Personalizado acima para restaurar as datas ou escolha outro período." });
     }

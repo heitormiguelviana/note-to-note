@@ -44,6 +44,7 @@ globalThis.NoteToNoteMusicBrainz = (() => {
   function cacheWrite(key, value, ttl = CACHE_TTL) {
     const item = {expires: Date.now() + ttl, value};
     memory.set(key, item);
+    if (memory.size > 300) memory.delete(memory.keys().next().value);
     try {
       const all = JSON.parse(localStorage.getItem(CACHE_KEY) || "{}");
       for (const [k, v] of Object.entries(all)) if (!v || v.expires <= Date.now()) delete all[k];
@@ -65,7 +66,7 @@ globalThis.NoteToNoteMusicBrainz = (() => {
     pending = run.catch(() => {});
     return run;
   }
-  async function request(url, {cache = true, validate = value => !!value} = {}) {
+  async function requestData(url, {cache = true, validate = value => !!value} = {}) {
     const key = url;
     if (cache) { const saved = cacheRead(key); if (saved) return saved; }
     const http = typeof requestUrl === "function" ? requestUrl : globalThis.window?.requestUrl;
@@ -74,13 +75,21 @@ globalThis.NoteToNoteMusicBrainz = (() => {
       const response = await http({url, method: "GET", headers: {"User-Agent": UA, Accept: "application/json"}, throw: false});
       const status = Number(response.status || 200);
       if (status < 200 || status >= 300) throw new Error(`MusicBrainz/Cover Art Archive HTTP ${status}`);
-      let json = response.json;
-      if (!json) { try { json = JSON.parse(response.text); } catch (_) { throw new Error("Resposta JSON inválida do MusicBrainz/Cover Art Archive."); } }
+      let json;
+      try { json = response.json || JSON.parse(response.text); }
+      catch (_) { throw new Error("Resposta JSON inválida do MusicBrainz/Cover Art Archive."); }
       if (!validate(json)) throw new Error("Resposta incompleta ou inválida do MusicBrainz/Cover Art Archive.");
       return json;
     });
     if (cache) cacheWrite(key, data);
     return data;
+  }
+  const inFlight = new Map();
+  function request(url, options) {
+    if (inFlight.has(url)) return inFlight.get(url);
+    const task = requestData(url, options).finally(() => inFlight.delete(url));
+    inFlight.set(url, task);
+    return task;
   }
   function fieldTerm(field, value) { return `${field}:"${String(value).replace(/["\\]/g, "\\$&")}"`; }
   function queryUrl(entity, terms, limit = 10) {
@@ -106,10 +115,10 @@ globalThis.NoteToNoteMusicBrainz = (() => {
     if (inc) url.searchParams.set("inc", inc);
     return request(url.toString(), {validate: value => text(value.id).toLowerCase() === text(mbid).toLowerCase()});
   }
-  const lookupArtist = id => lookup("artist", id, "aliases+artist-rels+recording-rels+release-rels+release-group-rels+url-rels");
-  const lookupRelease = id => lookup("release", id, "artists+artist-credits+release-groups+recordings");
-  const lookupReleaseGroup = id => lookup("release-group", id, "artists+artist-credits+releases");
-  const lookupRecording = id => lookup("recording", id, "artists+artist-credits+releases+release-groups");
+  const lookupArtist = id => lookup("artist", id, "aliases+artist-rels+recording-rels+release-rels+release-group-rels+url-rels+genres+tags");
+  const lookupRelease = id => lookup("release", id, "artists+artist-credits+release-groups+recordings+genres+tags");
+  const lookupReleaseGroup = id => lookup("release-group", id, "artists+artist-credits+releases+genres+tags");
+  const lookupRecording = id => lookup("recording", id, "artists+artist-credits+releases+release-groups+genres+tags");
   function identifyAlbum(entity) {
     const isGroup = !!entity && !entity['release-group'] && (!!entity['primary-type'] || !!entity['first-release-date']);
     const release = isGroup ? null : (entity?.['release'] || entity);
@@ -204,7 +213,7 @@ globalThis.NoteToNoteMusicBrainz = (() => {
       return unavailable;
     }
   }
-  return {version:"1.2.1", searchArtists, searchReleases, searchReleaseGroups, searchRecordings,
+  return {version:"1.3.0", searchArtists, searchReleases, searchReleaseGroups, searchRecordings,
     lookupArtist, lookupRelease, lookupReleaseGroup, lookupRecording, identifyAlbum, matchRelease,
     resolveRelease, resolveListen, coverArt, normalizeName:norm, artistCredits:artists};
 })();

@@ -180,6 +180,30 @@ function initializeMusicBrainz(source){
   return service;
  }catch(error){globalThis.NoteToNoteMusicBrainz=previous;throw error;}
 }
+function storeMusicBrainzSource(content,expectedVersion){
+ const key="ntn-musicbrainz-source-v1";
+ if(typeof content!=="string"||new TextEncoder().encode(content).byteLength>100000||
+    !content.includes("globalThis.NoteToNoteMusicBrainz"))
+  throw Error("Recurso MusicBrainz.js inválido.");
+ const previousSource=localStorage.getItem(key);
+ const previousService=globalThis.NoteToNoteMusicBrainz;
+ try{
+  const service=initializeMusicBrainz(content);
+  if(service===previousService)throw Error("O arquivo não inicializou o serviço MusicBrainz.");
+  if(expectedVersion&&service.version!==expectedVersion)throw Error("Versão MusicBrainz divergente do manifesto.");
+  if(previousService?.version&&musicBrainzIsNewer(previousService.version,service.version))
+   throw Error("O recurso recebido é anterior ao serviço instalado.");
+  localStorage.setItem(key,content);
+  if(localStorage.getItem(key)!==content)throw Error("Falha ao gravar o serviço MusicBrainz.");
+  return service;
+ }catch(error){
+  globalThis.NoteToNoteMusicBrainz=previousService;
+  if(localStorage.getItem(key)!==previousSource){
+   if(previousSource===null)localStorage.removeItem(key);else localStorage.setItem(key,previousSource);
+  }
+  throw error;
+ }
+}
 let musicBrainzLoadError="";
 try{
  const source=localStorage.getItem("ntn-musicbrainz-source-v1");
@@ -745,20 +769,7 @@ async function ntnInstall(ids){
    if(bytes.byteLength!==shared.c.sizeBytes||await ntnHash(bytes)!==shared.c.sha256.toLowerCase())throw Error("Verificação de integridade falhou: serviço MusicBrainz.");
    const content=new TextDecoder("utf-8",{fatal:true}).decode(bytes);
    new Function(content); // Compile the source before changing persistent storage.
-   const previousSource=localStorage.getItem(shared.storageKey);
-   const previousService=globalThis.NoteToNoteMusicBrainz;
-   try{
-    const service=initializeMusicBrainz(content);
-    if(service.version!==shared.c.version)throw Error("Versão do serviço MusicBrainz divergente do manifesto.");
-    localStorage.setItem(shared.storageKey,content);
-    if(localStorage.getItem(shared.storageKey)!==content)throw Error("Falha ao gravar serviço compartilhado.");
-    musicBrainzLoadError="";
-   }catch(error){
-    globalThis.NoteToNoteMusicBrainz=previousService;
-    if(previousSource!==null)localStorage.setItem(shared.storageKey,previousSource);
-    else localStorage.removeItem(shared.storageKey);
-    throw error;
-   }
+   storeMusicBrainzSource(content,shared.c.version);
   }
   const completed=[],failures=[];
   for(const item of pending){
@@ -790,85 +801,6 @@ async function ntnInstall(ids){
  }catch(e){ntnSay("Erro: "+(e?.message||e),true);console.error("Note to Note Manager",e);}
  finally{ntnBusy=false;}
 }
-const sharedCard=card(ntnPage,"MusicBrainz neste dispositivo");
-note(sharedCard,"O serviço compartilhado é preparado junto das atualizações dos módulos. Cada computador ou celular precisa prepará-lo uma vez.");
-btn(actions(sharedCard),"Preparar / atualizar MusicBrainz",async()=>{
- await ntnRefresh();
- if(!ntnRelease.sharedAssets?.some(item=>item.c.id==="musicbrainz"))
-  throw Error("A release estável consultada ainda não distribui MusicBrainz.");
- await ntnInstall([]);
- await diagnosis();
-});
-// Migração explícita das notas que a V2.3 colocou em Musicas/Sistema/.
-// Só move arquivos identificados pela assinatura oficial da release ou pelo registro local.
-async function ntnRelocate(){
- if(ntnBusy)return;
- ntnBusy=true;
- try{
-  ntnSay("Verificando módulos instalados no caminho antigo...");
-  const remote=await ntnRemote();
-  const state=await ntnState();
-  const moves=[];
-  const blocked=[];
-  for(const item of remote.modules){
-   const id=item.c.id;
-   if(id==="configuracoes")continue;
-   const oldPath=ntnLegacyDestinations[id];
-   const newPath=ntnAllowed[id];
-   if(!await V.adapter.exists(oldPath))continue;
-   if(await V.adapter.exists(newPath)){
-    blocked.push(item.c.name+" (destino já existe: "+newPath+")");
-    continue;
-   }
-   const source=V.getAbstractFileByPath(oldPath);
-   if(!source||source.extension!=="md"){
-    blocked.push(item.c.name+" (origem inválida)");continue;
-   }
-   const bytes=new Uint8Array(await V.adapter.readBinary(oldPath));
-   const hash=await ntnHash(bytes);
-   const registered=state[id];
-   const recognized=hash.toLowerCase()===item.c.sha256.toLowerCase() ||
-    (registered?.path===oldPath && registered?.sha256?.toLowerCase()===hash.toLowerCase());
-   if(!recognized){
-    blocked.push(item.c.name+" (conteúdo diferente da versão registrada; mover manualmente)");
-    continue;
-   }
-   moves.push({id,name:item.c.name,oldPath,newPath,source,hash});
-  }
-  if(!moves.length){
-   ntnSay("Nenhuma nota elegível para mover."+(blocked.length?" Atenção: "+blocked.join("; "):""));
-   return;
-  }
-  const summary=moves.map(m=>"• "+m.name+": "+m.oldPath+" → "+m.newPath).join("\n");
-  if(!window.confirm("Mover os módulos para a raiz do cofre?\n\n"+summary+
-    "\n\nNão serão substituídos arquivos existentes. Configurações e álbuns não serão alterados.")){
-   ntnSay("Migração cancelada. Nenhuma nota foi movida.");return;
-  }
-  const moved=[];
-  for(const m of moves){
-   // Revalidação imediatamente antes de cada movimento.
-   if(await V.adapter.exists(m.newPath)){
-    blocked.push(m.name+" (destino passou a existir)");continue;
-   }
-   const current=V.getAbstractFileByPath(m.oldPath);
-   if(!current||current.extension!=="md"){
-    blocked.push(m.name+" (origem indisponível)");continue;
-   }
-   if(await ntnHash(new Uint8Array(await V.adapter.readBinary(m.oldPath)))!==m.hash){
-    blocked.push(m.name+" (arquivo alterado durante a migração)");continue;
-   }
-   await A.fileManager.renameFile(current,m.newPath);
-   if(state[m.id])state[m.id]={...state[m.id],path:m.newPath};
-   await ntnWriteState(state);
-   moved.push(m.name);
-  }
-  ntnSay("Movidos para a raiz: "+(moved.join(", ")||"nenhum")+
-   (blocked.length?". Não movidos: "+blocked.join("; "):""));
-  if(ntnRelease)await ntnRefresh();
- }catch(e){ntnSay("Erro na migração: "+(e?.message||e),true);console.error("Note to Note: migração",e);}
- finally{ntnBusy=false;}
-}
-btn(ntnActions,"Mover módulos antigos para a raiz",ntnRelocate);
 btn(ntnActions,"Verificar atualizações",async()=>{
  if(ntnBusy)return;ntnBusy=true;
  try{await ntnRefresh();}catch(e){ntnRelease=null;ntnList.replaceChildren();ntnSay("Erro: "+(e?.message||e),true);}

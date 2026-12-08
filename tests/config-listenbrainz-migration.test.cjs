@@ -45,7 +45,7 @@ async function openConfig({spotify,profile,source,request,old,failStorage=false}
   navigator:{clipboard:{writeText:async()=>{}}},structuredClone,TextEncoder,TextDecoder,console,URL};
  vm.createContext(context);
  const body=src.replace(/^\`\`\`dataviewjs\s*/,'').replace(/\s*\`\`\`\s*$/,'');
- const exposed='return {refreshSpotify,spStatus,spPrimary,spSetup,spId,spSecret,musicBrainzIsNewer,values,lbRemoveToken,lbToken,cfg,initializeMusicBrainz,configHttp,diagnosis,diag,ntnInstall,store:null};';
+ const exposed='return {refreshSpotify,spStatus,spPrimary,spSetup,spId,spSecret,musicBrainzIsNewer,values,lbRemoveToken,lbToken,cfg,storeMusicBrainzSource,initializeMusicBrainz,configHttp,diagnosis,diag,ntnInstall,store:null};';
  const ui=await vm.runInContext('(async()=>{'+body+';'+exposed+'})()',context);
  await ui.refreshSpotify();
  return {ui,root,context,store,writes};
@@ -96,4 +96,29 @@ test('JSON inválido não é sobrescrito ao salvar',async()=>{
  await button.handlers.click();
  assert.equal(writes.length,0);
  assert.ok(walk(root).some(element=>element.textContent.includes('Corrija o arquivo de configuração')));
+});
+
+test('recurso compartilhado é instalado na chave do serviço e restaurado após conteúdo inválido',async()=>{
+ assert.doesNotMatch(src,/MusicBrainz neste dispositivo|Preparar \/ atualizar MusicBrainz|Carregar MusicBrainz\.js|sharedImport|ntnRelocate|Mover módulos antigos para a raiz/);
+ assert.match(src,/storeMusicBrainzSource\(content,shared\.c\.version\)/);
+ const source=fs.readFileSync('src/MusicBrainz.js','utf8');
+ const {ui,store,context}=await openConfig();
+ const service=ui.storeMusicBrainzSource(source,'1.3.0');
+ assert.equal(service.version,'1.3.0');
+ assert.equal(store.get('ntn-musicbrainz-source-v1'),source);
+ await ui.diagnosis();
+ assert.match(ui.diag.textContent,/v1.3.0/);
+ assert.throws(()=>ui.storeMusicBrainzSource('globalThis.NoteToNoteMusicBrainz={version:"bad"};'),/incompatível/);
+ assert.equal(context.NoteToNoteMusicBrainz.version,'1.3.0');
+ assert.equal(store.get('ntn-musicbrainz-source-v1'),source);
+ assert.throws(()=>ui.storeMusicBrainzSource(source,'9.0.0'),/manifesto/);
+ assert.equal(context.NoteToNoteMusicBrainz,service);
+});
+test('falha de armazenamento na instalação local conserva a API anterior',async()=>{
+ const {ui,context,store}=await openConfig({source:'globalThis.NoteToNoteMusicBrainz={version:"1.2.1",resolveListen(){},coverArt(){}};',failStorage:true});
+ const previous=context.NoteToNoteMusicBrainz;
+ const before=store.get('ntn-musicbrainz-source-v1');
+ assert.throws(()=>ui.storeMusicBrainzSource(fs.readFileSync('src/MusicBrainz.js','utf8')),/quota/);
+ assert.equal(context.NoteToNoteMusicBrainz,previous);
+ assert.equal(store.get('ntn-musicbrainz-source-v1'),before);
 });
