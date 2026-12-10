@@ -1,5 +1,106 @@
 ```dataviewjs
-// MUSICAL — CENTRAL DE CONFIGURAÇÕES V2.6.0 | NOTA ÚNICA
+// NTN APARÊNCIA — INÍCIO DO BLOCO COMPARTILHADO
+const ntnAppearance = (() => {
+  const path = "Musicas/Sistema/Configuracoes.json";
+  const roles = ["bg", "surface", "raised", "border", "text", "muted", "accent", "selected"];
+  const palettes = {
+    default: ["var(--background-primary)", "var(--background-secondary)",
+      "var(--background-modifier-hover)", "var(--background-modifier-border)",
+      "var(--text-normal)", "var(--text-muted)", "var(--text-accent, var(--interactive-accent))",
+      "var(--background-modifier-active-hover, var(--background-modifier-hover))"],
+    blue: ["#191d23", "#22272e", "#292f38", "#3b4652", "#e9edf0", "#a6b2bf", "#9bb6ce", "#2c3b4a"],
+    orange: ["#211c18", "#2b251f", "#373029", "#51453a", "#f3ece3", "#c2b5a8", "#efb76d", "#833e30"],
+    green: ["#181e1b", "#222b26", "#2b3630", "#35463c", "#e5ede7", "#a4b5a9", "#91b89e", "#304638"],
+    mono: ["#151515", "#222222", "#2c2c2c", "#363636", "#eeeeee", "#a3a3a3", "#dedede", "#393939"],
+    purple: ["#1d1924", "#292331", "#342c40", "#41364e", "#eee8f5", "#b2a5c2", "#b49bd8", "#443453"]
+  };
+  const specials = {
+    orange: { wash:"#2b241e", action:"#964936", "action-border":"#b66b52", "action-text":"#fff4e9" }
+  };
+  const fixedStatus = { success:"#8fc5ad", warning:"#d9bb82", error:"#e3a0a0" };
+  const nativeStatus = {
+    success:"var(--text-success, var(--color-green))",
+    warning:"var(--text-warning, var(--color-yellow))",
+    error:"var(--text-error, var(--color-red))"
+  };
+  const normalize = value => typeof value === "string" && Object.hasOwn(palettes, value) ? value : "blue";
+  function paint(node, theme) {
+    node.setAttribute("data-ntn-theme", theme);
+    roles.forEach((role, i) => node.style.setProperty("--ntn-ui-" + role, palettes[theme][i]));
+    for (const [role, value] of Object.entries(theme === "default" ? nativeStatus : fixedStatus)) {
+      node.style.setProperty("--ntn-ui-" + role, value);
+    }
+    for (const role of Object.keys(specials.orange)) {
+      const value = specials[theme]?.[role];
+      if (value) node.style.setProperty("--ntn-ui-" + role, value);
+      else node.style.removeProperty("--ntn-ui-" + role);
+    }
+    if (theme === "default") node.style.removeProperty("color-scheme");
+    else node.style.setProperty("color-scheme", "dark");
+  }
+  const key = Symbol.for("note-to-note.appearance.experimental");
+  const shared = globalThis[key] ||= {vaults: new WeakMap(), next: 0};
+  const vault = dv.app.vault;
+  let api = shared.vaults.get(vault);
+  if (api) return api;
+
+  const scope = String(++shared.next);
+  const documents = new Set();
+  const registered = new WeakSet();
+  let current = "blue";
+  let generation = 0;
+  let scheduled = false;
+  function publish(value) {
+    generation++;
+    current = normalize(value);
+    for (const ref of documents) {
+      const doc = ref.deref();
+      if (!doc || doc.defaultView?.closed) { documents.delete(ref); continue; }
+      for (const node of doc.querySelectorAll('[data-ntn-appearance="' + scope + '"]')) {
+        paint(node, current);
+        node.querySelectorAll(".ntn-theme-choice").forEach(button => {
+          button.setAttribute("aria-pressed", String(button.dataset.themeChoice === current));
+        });
+      }
+    }
+  }
+  async function refresh() {
+    const revision = ++generation;
+    try {
+      const file = vault.getAbstractFileByPath(path);
+      const value = file ? JSON.parse(await vault.read(file)).appearance?.theme : undefined;
+      if (revision === generation) publish(value);
+    } catch (_) { /* Preserve the last valid appearance during a failed or partial sync. */ }
+  }
+  function changed(file, oldPath) {
+    if ((file?.path !== path && oldPath !== path) || scheduled) return;
+    scheduled = true;
+    queueMicrotask(() => { scheduled = false; void refresh(); });
+  }
+  api = {
+    mount(node) {
+      const doc = node.ownerDocument;
+      if (!registered.has(doc)) {
+        registered.add(doc);
+        documents.add(new WeakRef(doc));
+      }
+      node.setAttribute("data-ntn-appearance", scope);
+      paint(node, current);
+    },
+    preview(node, value) { paint(node, normalize(value)); },
+    publish,
+    current: () => current
+  };
+  shared.vaults.set(vault, api);
+  if (typeof vault.on === "function") {
+    for (const event of ["create", "modify", "delete", "rename"]) vault.on(event, changed);
+  }
+  api.ready = refresh();
+  return api;
+})();
+// NTN APARÊNCIA — FIM DO BLOCO COMPARTILHADO
+
+// MUSICAL — CENTRAL DE CONFIGURAÇÕES V2.7.0 | NOTA ÚNICA
 // Requer Dataview com consultas JavaScript habilitadas.
 const A = dv.app, V = A.vault, R = dv.container;
 const PATH = "Musicas/Sistema/Configuracoes.json";
@@ -8,59 +109,58 @@ const REDIRECT = "obsidian://spotify/auth";
 const defaults = {
   schemaVersion: 1,
   paths: {musicRoot:"Musicas",central:"Musicas/Central",feedback:"Musicas/Central/Feedback.md"},
-  lastfm: {username:"",apiKey:""},
+  listenbrainz: {enabled:false,username:"",token:""},
   integrations: {spotifyEnabled:true,mediaDbEnabled:true},
-  preferences: {language:"pt-BR"}
+  preferences: {language:"pt-BR"},
+  appearance: {theme:"blue"}
 };
 R.replaceChildren();
-R.classList.add("musical-config-v2", "ntn-visual-beta");
+R.classList.add("ntn-experiment-config", "ntn-visual-beta");
+ntnAppearance.mount(R);
 const css = `
-/* NOTE TO NOTE — CONFIGURAÇÕES V2.5 · interface isolada */
-.musical-config-v2{--ntn-bg:#191d23;--ntn-panel:#22272e;--ntn-raised:#292f37;--ntn-border:#39434e;--ntn-accent:#8ca9c7;--ntn-ink:#e4e9ee;--ntn-muted:#9daab8;--ntn-soft:#758393;max-width:940px;margin:10px auto 36px;color:var(--ntn-ink);font-family:var(--font-interface);font-size:13px;line-height:1.48;box-sizing:border-box}
-.musical-config-v2 *{box-sizing:border-box}
-.musical-config-v2 .mc-shell{background:var(--ntn-bg);border:1px solid var(--ntn-border);border-radius:13px;padding:24px 25px 22px;box-shadow:0 4px 20px #0000000c}
-.musical-config-v2 .mc-hero{display:flex;justify-content:space-between;align-items:flex-start;gap:12px;padding-bottom:19px;border-bottom:1px solid var(--ntn-border)}
-.musical-config-v2 .mc-eyebrow{color:var(--ntn-accent);font-size:10px;letter-spacing:2px;font-weight:800;margin-bottom:6px}
-.musical-config-v2 .mc-hero h2{font-size:23px;line-height:1.22;letter-spacing:-.55px;margin:0 0 5px;color:var(--ntn-ink);font-weight:760}
-.musical-config-v2 .mc-hero-sub{font-size:12px;color:var(--ntn-muted)}
-.musical-config-v2 .mc-version{flex-shrink:0;font-size:11px;font-weight:650;color:var(--ntn-accent);background:var(--ntn-raised);border:1px solid var(--ntn-border);padding:6px 10px;border-radius:6px}
-.musical-config-v2 .mc-nav{display:flex;flex-wrap:wrap;align-items:center;gap:6px;padding:16px 0 14px;border-bottom:1px solid var(--ntn-border);margin-bottom:14px}
-.musical-config-v2 .mc-nav-group{display:flex;flex-wrap:wrap;align-items:center;gap:6px;min-width:0}
-.musical-config-v2 .mc-nav-divider{width:1px;height:23px;background:var(--ntn-border);margin:0 5px}
-.musical-config-v2 .mc-nav button{font-size:11px;min-height:31px;padding:6px 10px;border-radius:5px;white-space:nowrap}
-.musical-config-v2 .mc-card{border:1px solid var(--ntn-border);background:var(--ntn-panel);border-radius:9px;padding:18px 19px;margin:12px 0}
-.musical-config-v2 .mc-card h3{font-size:14px;font-weight:730;letter-spacing:-.1px;color:var(--ntn-ink);margin:0 0 12px;line-height:1.4}
-.musical-config-v2 .mc-muted{color:var(--ntn-muted);font-size:12px;line-height:1.55;margin:6px 0 11px}
-.musical-config-v2 .mc-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
-.musical-config-v2 label.mc-field{display:flex;flex-direction:column;gap:6px;font-size:11px;color:var(--ntn-muted);min-width:0}
-.musical-config-v2 .mc-field input,.musical-config-v2 input[type=text],.musical-config-v2 input[type=password],.musical-config-v2 input[type=number],.musical-config-v2 select,.musical-config-v2 textarea{width:100%;min-width:0;max-width:100%;border:1px solid var(--ntn-border);background:var(--ntn-bg);color:var(--ntn-ink);border-radius:6px;padding:8px 10px;min-height:35px;box-shadow:none;font-size:12px}
-.musical-config-v2 input:focus-visible,.musical-config-v2 button:focus-visible{outline:2px solid var(--ntn-accent);outline-offset:2px}
-.musical-config-v2 .mc-actions{display:flex;flex-wrap:wrap;align-items:center;gap:7px;margin:12px 0}
-.musical-config-v2 button{font-family:inherit;font-weight:550;font-size:11.5px;line-height:1.35;border:1px solid var(--ntn-border);background:var(--ntn-raised);color:var(--ntn-ink);border-radius:6px;padding:8px 11px;min-height:33px;box-shadow:none;cursor:pointer;transition:background .13s,border-color .13s,color .13s;max-width:100%;white-space:normal;text-align:center}
-.musical-config-v2 button:hover:not(:disabled){background:#343e49;border-color:#647d94}
-.musical-config-v2 button.mc-on,.musical-config-v2 button.mc-main{background:var(--ntn-accent);color:#18212b;border-color:var(--ntn-accent);font-weight:680}
-.musical-config-v2 button.mc-on:hover:not(:disabled),.musical-config-v2 button.mc-main:hover:not(:disabled){background:#a3bbd3;color:#18212b}
-.musical-config-v2 button:disabled{opacity:.5;cursor:wait}
-.musical-config-v2 .mc-note{background:var(--ntn-bg);border:1px solid var(--ntn-border);padding:11px 12px;border-radius:6px;font-size:11.5px;color:var(--ntn-muted);white-space:pre-wrap;overflow-wrap:anywhere;margin:10px 0;line-height:1.6}
-.musical-config-v2 .mc-row{display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;border-bottom:1px solid var(--ntn-border);padding:11px 0}
-.musical-config-v2 .mc-check{display:flex;gap:9px;align-items:center;margin:10px 0;color:var(--ntn-ink)}
-.musical-config-v2 .mc-check input{width:15px;height:15px;accent-color:var(--ntn-accent);flex-shrink:0}
-.musical-config-v2 a{color:var(--ntn-accent);text-decoration:none;overflow-wrap:anywhere}
-.musical-config-v2 a:hover{text-decoration:underline}
-.musical-config-v2 code{color:var(--ntn-accent);overflow-wrap:anywhere}
-.musical-config-v2 .mc-status{margin:0 0 13px;border-color:var(--ntn-border);background:var(--ntn-panel)}
-.musical-config-v2 .mc-section-head{margin:5px 0 14px}
-.musical-config-v2 .mc-section-head h3{font-size:17px;letter-spacing:-.25px;margin:0 0 3px;color:var(--ntn-ink)}
-.musical-config-v2 .mc-section-head p{font-size:12px;color:var(--ntn-muted);margin:0}
-.musical-config-v2 .mc-card .mc-card{background:var(--ntn-bg)}
-@media(max-width:650px){.musical-config-v2{margin:0 auto}.musical-config-v2 .mc-shell{padding:16px 13px}.musical-config-v2 .mc-hero h2{font-size:20px}.musical-config-v2 .mc-card{padding:14px 12px}.musical-config-v2 .mc-grid{grid-template-columns:1fr}.musical-config-v2 .mc-nav{gap:5px}.musical-config-v2 .mc-nav-divider{display:none}.musical-config-v2 .mc-nav-group{width:100%;gap:5px}.musical-config-v2 .mc-nav button{flex:1 1 auto}.musical-config-v2 .mc-version{font-size:10px;padding:5px 7px}}
+/* NOTE TO NOTE — CONFIGURAÇÕES V2.7.0 · interface isolada */
+.ntn-experiment-config{--ntn-bg:var(--ntn-ui-bg);--ntn-panel:var(--ntn-ui-surface);--ntn-raised:var(--ntn-ui-raised);--ntn-border:var(--ntn-ui-border);--ntn-accent:var(--ntn-ui-accent);--ntn-ink:var(--ntn-ui-text);--ntn-muted:var(--ntn-ui-muted);max-width:940px;margin:10px auto 36px;color:var(--ntn-ink);font-family:var(--font-interface);font-size:13px;line-height:1.48;box-sizing:border-box}
+.ntn-experiment-config *{box-sizing:border-box}
+.ntn-experiment-config .mc-shell{background:var(--ntn-bg);border:1px solid var(--ntn-border);border-radius:13px;padding:24px 25px 22px;box-shadow:0 4px 20px #0000000c}
+.ntn-experiment-config .mc-hero{display:flex;justify-content:space-between;align-items:flex-start;gap:12px;padding-bottom:19px;border-bottom:1px solid var(--ntn-border)}
+.ntn-experiment-config .mc-eyebrow{color:var(--ntn-accent);font-size:10px;letter-spacing:2px;font-weight:800;margin-bottom:6px}
+.ntn-experiment-config .mc-hero h2{font-size:23px;line-height:1.22;letter-spacing:-.55px;margin:0 0 5px;color:var(--ntn-ink);font-weight:760}
+.ntn-experiment-config .mc-hero-sub{font-size:12px;color:var(--ntn-muted)}
+.ntn-experiment-config .mc-version{flex-shrink:0;font-size:11px;font-weight:650;color:var(--ntn-accent);background:var(--ntn-raised);border:1px solid var(--ntn-border);padding:6px 10px;border-radius:6px}
+.ntn-experiment-config .mc-nav{display:flex;flex-wrap:wrap;align-items:center;gap:6px;padding:16px 0 14px;border-bottom:1px solid var(--ntn-border);margin-bottom:14px}
+.ntn-experiment-config .mc-nav-group{display:flex;flex-wrap:wrap;align-items:center;gap:6px;min-width:0}
+.ntn-experiment-config .mc-nav-divider{width:1px;height:23px;background:var(--ntn-border);margin:0 5px}
+.ntn-experiment-config .mc-nav button{font-size:11px;min-height:31px;padding:6px 10px;border-radius:5px;white-space:nowrap}
+.ntn-experiment-config .mc-card{border:1px solid var(--ntn-border);background:var(--ntn-panel);border-radius:9px;padding:18px 19px;margin:12px 0}
+.ntn-experiment-config .mc-card h3{font-size:14px;font-weight:730;letter-spacing:-.1px;color:var(--ntn-ink);margin:0 0 12px;line-height:1.4}
+.ntn-experiment-config .mc-muted{color:var(--ntn-muted);font-size:12px;line-height:1.55;margin:6px 0 11px}
+.ntn-experiment-config .mc-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+.ntn-experiment-config label.mc-field{display:flex;flex-direction:column;gap:6px;font-size:11px;color:var(--ntn-muted);min-width:0}
+.ntn-experiment-config .mc-field input,.ntn-experiment-config input[type=text],.ntn-experiment-config input[type=password],.ntn-experiment-config input[type=number],.ntn-experiment-config select,.ntn-experiment-config textarea{width:100%;min-width:0;max-width:100%;border:1px solid var(--ntn-border);background:var(--ntn-bg);color:var(--ntn-ink);border-radius:6px;padding:8px 10px;min-height:35px;box-shadow:none;font-size:12px}
+.ntn-experiment-config input:focus-visible,.ntn-experiment-config button:focus-visible{outline:2px solid var(--ntn-accent);outline-offset:2px}
+.ntn-experiment-config .mc-actions{display:flex;flex-wrap:wrap;align-items:center;gap:7px;margin:12px 0}
+.ntn-experiment-config button{font-family:inherit;font-weight:550;font-size:11.5px;line-height:1.35;border:1px solid var(--ntn-border);background:var(--ntn-raised);color:var(--ntn-ink);border-radius:6px;padding:8px 11px;min-height:33px;box-shadow:none;cursor:pointer;transition:background .13s,border-color .13s,color .13s;max-width:100%;white-space:normal;text-align:center}
+.ntn-experiment-config button:hover:not(:disabled){background:var(--ntn-ui-raised);border-color:var(--ntn-ui-accent)}
+.ntn-experiment-config button.mc-on,.ntn-experiment-config button.mc-main{background:var(--ntn-ui-selected);color:var(--ntn-ui-text);border-color:var(--ntn-accent);font-weight:680}
+.ntn-experiment-config button.mc-on:hover:not(:disabled),.ntn-experiment-config button.mc-main:hover:not(:disabled){background:var(--ntn-ui-selected);color:var(--ntn-ui-text)}
+.ntn-experiment-config button:disabled{opacity:.5;cursor:wait}
+.ntn-experiment-config .mc-note{background:var(--ntn-bg);border:1px solid var(--ntn-border);padding:11px 12px;border-radius:6px;font-size:11.5px;color:var(--ntn-muted);white-space:pre-wrap;overflow-wrap:anywhere;margin:10px 0;line-height:1.6}
+.ntn-experiment-config .mc-row{display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;border-bottom:1px solid var(--ntn-border);padding:11px 0}
+.ntn-experiment-config .mc-check{display:flex;gap:9px;align-items:center;margin:10px 0;color:var(--ntn-ink)}
+.ntn-experiment-config .mc-check input{width:15px;height:15px;accent-color:var(--ntn-accent);flex-shrink:0}
+.ntn-experiment-config a{color:var(--ntn-accent);text-decoration:none;overflow-wrap:anywhere}
+.ntn-experiment-config a:hover{text-decoration:underline}
+.ntn-experiment-config code{color:var(--ntn-accent);overflow-wrap:anywhere}
+.ntn-experiment-config .mc-status{margin:0 0 13px;border-color:var(--ntn-border);background:var(--ntn-panel)}
+.ntn-experiment-config .mc-section-head{margin:5px 0 14px}
+.ntn-experiment-config .mc-section-head h3{font-size:17px;letter-spacing:-.25px;margin:0 0 3px;color:var(--ntn-ink)}
+.ntn-experiment-config .mc-section-head p{font-size:12px;color:var(--ntn-muted);margin:0}
+.ntn-experiment-config .mc-card .mc-card{background:var(--ntn-bg)}
+@media(max-width:650px){.ntn-experiment-config{margin:0 auto}.ntn-experiment-config .mc-shell{padding:16px 13px}.ntn-experiment-config .mc-hero h2{font-size:20px}.ntn-experiment-config .mc-card{padding:14px 12px}.ntn-experiment-config .mc-grid{grid-template-columns:1fr}.ntn-experiment-config .mc-nav{gap:5px}.ntn-experiment-config .mc-nav-divider{display:none}.ntn-experiment-config .mc-nav-group{width:100%;gap:5px}.ntn-experiment-config .mc-nav button{flex:1 1 auto}.ntn-experiment-config .mc-version{font-size:10px;padding:5px 7px}}
+@container(max-width:650px){.ntn-experiment-config .mc-shell{padding:16px 13px}.ntn-experiment-config .mc-hero h2{font-size:20px}.ntn-experiment-config .mc-card{padding:14px 12px}.ntn-experiment-config .mc-grid{grid-template-columns:1fr}.ntn-experiment-config .mc-nav{gap:5px}.ntn-experiment-config .mc-nav-divider{display:none}.ntn-experiment-config .mc-nav-group{width:100%;gap:5px}.ntn-experiment-config .mc-nav button{flex:1 1 auto}.ntn-experiment-config .mc-version{font-size:10px;padding:5px 7px}}
 
 /* NTN VISUAL — START */
-.musical-config-v2.ntn-visual-beta {
- --ntn-ui-bg:#191d23; --ntn-ui-surface:#22272e; --ntn-ui-raised:#292f38;
- --ntn-ui-border:#3b4652; --ntn-ui-text:#e9edf0; --ntn-ui-muted:#a6b2bf;
- --ntn-ui-accent:#9bb6ce; --ntn-ui-selected:#2c3b4a;
- --ntn-ui-success:#8fc5ad; --ntn-ui-warning:#d9bb82; --ntn-ui-error:#e3a0a0;
+.ntn-experiment-config.ntn-visual-beta {
  --ntn-ui-radius:8px; --ntn-ui-control:38px;
  --ntn-ui-space-1:4px; --ntn-ui-space-2:8px; --ntn-ui-space-3:12px; --ntn-ui-space-4:16px; --ntn-ui-space-5:24px;
  --nt-bg:var(--ntn-ui-bg); --nt-surface:var(--ntn-ui-surface); --nt-surface-2:var(--ntn-ui-raised);
@@ -71,45 +171,106 @@ const css = `
  --nr-bg:var(--ntn-ui-bg); --nr-panel:var(--ntn-ui-surface); --nr-border:var(--ntn-ui-border); --nr-accent:var(--ntn-ui-accent); --nr-muted:var(--ntn-ui-muted);
  width:100%; max-width:1100px!important; min-width:0; margin:0 auto;
  color:var(--ntn-ui-text); font-family:var(--font-interface),system-ui,sans-serif;
- font-size:14px; line-height:1.55; color-scheme:dark;
+ font-size:14px; line-height:1.55;
 }
-.musical-config-v2.ntn-visual-beta, .musical-config-v2.ntn-visual-beta * {box-sizing:border-box;}
-.musical-config-v2.ntn-visual-beta > * {min-width:0;}
-.musical-config-v2.ntn-visual-beta button {min-height:var(--ntn-ui-control)!important; max-width:100%; height:auto; white-space:normal!important; overflow-wrap:anywhere;
+.ntn-experiment-config.ntn-visual-beta, .ntn-experiment-config.ntn-visual-beta * {box-sizing:border-box;}
+.ntn-experiment-config.ntn-visual-beta > * {min-width:0;}
+.ntn-experiment-config.ntn-visual-beta button {min-height:var(--ntn-ui-control)!important; max-width:100%; height:auto; white-space:normal!important; overflow-wrap:anywhere;
  font-family:inherit; font-size:12px!important; font-weight:600; line-height:1.35; padding:8px 12px!important;
  border-radius:6px!important; border:1px solid var(--ntn-ui-border)!important;
  background:var(--ntn-ui-surface)!important; color:var(--ntn-ui-text)!important; box-shadow:none!important;
  touch-action:manipulation;}
-.musical-config-v2.ntn-visual-beta button:hover:not(:disabled) {border-color:var(--ntn-ui-accent)!important;}
-.musical-config-v2.ntn-visual-beta .mc-main,.musical-config-v2.ntn-visual-beta .mc-on, .musical-config-v2.ntn-visual-beta button.active, .musical-config-v2.ntn-visual-beta button.is-active {background:var(--ntn-ui-selected)!important; border-color:var(--ntn-ui-accent)!important; color:var(--ntn-ui-text)!important;}
-.musical-config-v2.ntn-visual-beta button:disabled {opacity:.5; cursor:default;}
-.musical-config-v2.ntn-visual-beta :is(button,input,select,textarea,a,summary):focus-visible {outline:2px solid var(--ntn-ui-accent); outline-offset:3px;}
-.musical-config-v2.ntn-visual-beta :is(input:not([type=checkbox]):not([type=radio]):not([type=range]),select,textarea) {
+.ntn-experiment-config.ntn-visual-beta button:hover:not(:disabled) {border-color:var(--ntn-ui-accent)!important;}
+.ntn-experiment-config.ntn-visual-beta .mc-main,.ntn-experiment-config.ntn-visual-beta .mc-on, .ntn-experiment-config.ntn-visual-beta button.active, .ntn-experiment-config.ntn-visual-beta button.is-active {background:var(--ntn-ui-selected)!important; border-color:var(--ntn-ui-accent)!important; color:var(--ntn-ui-text)!important;}
+.ntn-experiment-config.ntn-visual-beta button:disabled {opacity:.5; cursor:default;}
+.ntn-experiment-config.ntn-visual-beta :is(button,input,select,textarea,a,summary):focus-visible {outline:2px solid var(--ntn-ui-accent); outline-offset:3px;}
+.ntn-experiment-config.ntn-visual-beta :is(input:not([type=checkbox]):not([type=radio]):not([type=range]),select,textarea) {
  min-height:var(--ntn-ui-control); min-width:0; max-width:100%; padding:8px 10px; border-radius:6px!important;
  background:var(--ntn-ui-bg)!important; color:var(--ntn-ui-text)!important; border:1px solid var(--ntn-ui-border)!important; font-family:inherit; font-size:12px;}
-.musical-config-v2.ntn-visual-beta :is(input[type=checkbox],input[type=radio],input[type=range]) {accent-color:var(--ntn-ui-accent);}
-.musical-config-v2.ntn-visual-beta .mc-card {border-radius:var(--ntn-ui-radius)!important; border-color:var(--ntn-ui-border)!important;}
-.musical-config-v2.ntn-visual-beta .mc-hero h2 {font-size:clamp(25px,3.5vw,34px); line-height:1.18; letter-spacing:-.035em; font-weight:750; overflow-wrap:anywhere;}
-.musical-config-v2.ntn-visual-beta :is(h2,h3) {line-height:1.3; overflow-wrap:anywhere;}
-.musical-config-v2.ntn-visual-beta :is(summary,label) {overflow-wrap:anywhere;}
-.musical-config-v2.ntn-visual-beta summary {min-height:32px; cursor:pointer;}
-.musical-config-v2.ntn-visual-beta :is(table,pre) {max-width:100%;}
-.musical-config-v2.ntn-visual-beta pre {white-space:pre-wrap; overflow-wrap:anywhere;}
-.musical-config-v2.ntn-visual-beta :is(.stat-value,.mm-stat-value,.music-diary-stat-value) {font-variant-numeric:tabular-nums;}
+.ntn-experiment-config.ntn-visual-beta :is(input[type=checkbox],input[type=radio],input[type=range]) {accent-color:var(--ntn-ui-accent);}
+.ntn-experiment-config.ntn-visual-beta .mc-card {border-radius:var(--ntn-ui-radius)!important; border-color:var(--ntn-ui-border)!important;}
+.ntn-experiment-config.ntn-visual-beta .mc-hero h2 {font-size:clamp(25px,3.5vw,34px); line-height:1.18; letter-spacing:-.035em; font-weight:750; overflow-wrap:anywhere;}
+.ntn-experiment-config.ntn-visual-beta :is(h2,h3) {line-height:1.3; overflow-wrap:anywhere;}
+.ntn-experiment-config.ntn-visual-beta :is(summary,label) {overflow-wrap:anywhere;}
+.ntn-experiment-config.ntn-visual-beta summary {min-height:32px; cursor:pointer;}
+.ntn-experiment-config.ntn-visual-beta :is(table,pre) {max-width:100%;}
+.ntn-experiment-config.ntn-visual-beta pre {white-space:pre-wrap; overflow-wrap:anywhere;}
+.ntn-experiment-config.ntn-visual-beta :is(.stat-value,.mm-stat-value,.music-diary-stat-value) {font-variant-numeric:tabular-nums;}
 @media (max-width:650px) {
- .musical-config-v2.ntn-visual-beta {padding:16px 12px 24px!important;}
- .musical-config-v2.ntn-visual-beta button {min-height:44px!important;}
- .musical-config-v2.ntn-visual-beta :is(input:not([type=checkbox]):not([type=radio]):not([type=range]),select) {min-height:42px;}
+ .ntn-experiment-config.ntn-visual-beta {padding:16px 12px 24px!important;}
+ .ntn-experiment-config.ntn-visual-beta button {min-height:44px!important;}
+ .ntn-experiment-config.ntn-visual-beta :is(input:not([type=checkbox]):not([type=radio]):not([type=range]),select) {min-height:42px;}
+}
+@container (max-width:650px) {
+ .ntn-experiment-config.ntn-visual-beta button {min-height:44px!important;}
+ .ntn-experiment-config.ntn-visual-beta :is(input:not([type=checkbox]):not([type=radio]):not([type=range]),select) {min-height:42px;}
 }
 @media (prefers-reduced-motion:reduce) {
- .musical-config-v2.ntn-visual-beta *, .musical-config-v2.ntn-visual-beta *::before, .musical-config-v2.ntn-visual-beta *::after {animation-duration:.01ms!important; animation-iteration-count:1!important; transition-duration:.01ms!important; scroll-behavior:auto!important;}
+ .ntn-experiment-config.ntn-visual-beta *, .ntn-experiment-config.ntn-visual-beta *::before, .ntn-experiment-config.ntn-visual-beta *::after {animation-duration:.01ms!important; animation-iteration-count:1!important; transition-duration:.01ms!important; scroll-behavior:auto!important;}
 }
-.musical-config-v2.ntn-visual-beta .mc-shell {border-radius:10px;padding:24px}.musical-config-v2.ntn-visual-beta .mc-card {padding:20px}.musical-config-v2.ntn-visual-beta .mc-nav {gap:8px}.musical-config-v2.ntn-visual-beta .mc-nav-group {min-width:0;max-width:100%}.musical-config-v2.ntn-visual-beta .mc-card h3 {font-size:16px}.musical-config-v2.ntn-visual-beta .mc-note {line-height:1.65}
-@media(max-width:650px) { .musical-config-v2.ntn-visual-beta :is(.mc-grid,.mm-diagnostics) {grid-template-columns:repeat(2,minmax(0,1fr));} .musical-config-v2.ntn-visual-beta .mc-shell {padding:16px 12px;} }
-@media(max-width:420px) { .musical-config-v2.ntn-visual-beta :is(.mc-grid,.mm-diagnostics) {grid-template-columns:1fr;} }
+.ntn-experiment-config.ntn-visual-beta .mc-shell {border-radius:10px;padding:24px}.ntn-experiment-config.ntn-visual-beta .mc-card {padding:20px}.ntn-experiment-config.ntn-visual-beta .mc-nav {gap:8px}.ntn-experiment-config.ntn-visual-beta .mc-nav-group {min-width:0;max-width:100%}.ntn-experiment-config.ntn-visual-beta .mc-card h3 {font-size:16px}.ntn-experiment-config.ntn-visual-beta .mc-note {line-height:1.65}
+@media(max-width:650px) { .ntn-experiment-config.ntn-visual-beta :is(.mc-grid,.mm-diagnostics) {grid-template-columns:repeat(2,minmax(0,1fr));} .ntn-experiment-config.ntn-visual-beta .mc-shell {padding:16px 12px;} }
+@container(max-width:650px) { .ntn-experiment-config.ntn-visual-beta :is(.mc-grid,.mm-diagnostics) {grid-template-columns:repeat(2,minmax(0,1fr));} .ntn-experiment-config.ntn-visual-beta .mc-shell {padding:16px 12px;} }
+@media(max-width:420px) { .ntn-experiment-config.ntn-visual-beta :is(.mc-grid,.mm-diagnostics) {grid-template-columns:1fr;} }
+@container(max-width:420px) { .ntn-experiment-config.ntn-visual-beta :is(.mc-grid,.mm-diagnostics) {grid-template-columns:1fr;} }
 /* NTN VISUAL — END */
+
+.ntn-experiment-config.ntn-visual-beta {container-type:inline-size;}
+@container (max-width:650px) {
+ .ntn-experiment-config.ntn-visual-beta button {min-height:44px!important;}
+ .ntn-experiment-config.ntn-visual-beta :is(input:not([type=checkbox]):not([type=radio]):not([type=range]),select) {min-height:42px;}
+}
+
+ .ntn-experiment-config.ntn-visual-beta .mc-shell {background:linear-gradient(145deg, var(--ntn-ui-wash,var(--ntn-ui-surface)) 0%, var(--ntn-ui-bg) 55%);border-radius:var(--ntn-ui-radius);box-shadow:none;}
+ .ntn-experiment-config.ntn-visual-beta .mc-hero {border:0;padding:0 0 var(--ntn-ui-space-2);}
+ .ntn-experiment-config.ntn-visual-beta .mc-hero h2 {font:700 clamp(26px,4cqw,38px)/1.12 Georgia, "Times New Roman", serif;}
+ .ntn-experiment-config.ntn-visual-beta .mc-nav {margin-bottom:var(--ntn-ui-space-4);}
+ .ntn-experiment-config.ntn-visual-beta .mc-card .mc-card {background:transparent;border:0;border-top:1px solid var(--ntn-ui-border);border-radius:0!important;padding:var(--ntn-ui-space-3) 0;}
+ .ntn-experiment-config.ntn-visual-beta .mc-nav button {white-space:normal;}
+ @container (max-width:420px) {.ntn-experiment-config.ntn-visual-beta .mc-grid {grid-template-columns:1fr;}}
+ .ntn-experiment-config.ntn-visual-beta .ntn-theme-grid {display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:var(--ntn-ui-space-3)}
+.ntn-experiment-config.ntn-visual-beta button.ntn-theme-choice {display:flex;flex-direction:column;align-items:stretch;gap:var(--ntn-ui-space-2);min-width:0;text-align:left;border-radius:var(--ntn-ui-radius)!important;padding:var(--ntn-ui-space-3)!important}
+.ntn-experiment-config.ntn-visual-beta button.ntn-theme-choice[aria-pressed="true"] {border-color:var(--ntn-ui-accent)!important;background:var(--ntn-ui-selected)!important}
+.ntn-experiment-config.ntn-visual-beta .ntn-theme-choice:focus-visible {outline:2px solid var(--ntn-ui-accent);outline-offset:3px}
+.ntn-experiment-config.ntn-visual-beta .ntn-theme-miniature {display:grid;gap:7px;padding:9px;border:1px solid var(--ntn-ui-border);border-radius:6px;background:linear-gradient(145deg,var(--ntn-ui-wash,var(--ntn-ui-surface)),var(--ntn-ui-bg));min-height:59px}
+.ntn-experiment-config.ntn-visual-beta .ntn-mini-header {height:5px;width:53%;border-radius:2px;background:var(--ntn-ui-accent)}
+.ntn-experiment-config.ntn-visual-beta .ntn-mini-rows {display:grid;grid-template-columns:22px minmax(0,1fr);gap:7px}
+.ntn-experiment-config.ntn-visual-beta .ntn-mini-cover {height:21px;border-radius:3px;background:var(--ntn-ui-selected);border:1px solid var(--ntn-ui-accent)}
+.ntn-experiment-config.ntn-visual-beta .ntn-mini-copy {display:grid;align-content:center;gap:4px}
+.ntn-experiment-config.ntn-visual-beta .ntn-mini-copy span {height:3px;background:var(--ntn-ui-muted);opacity:.65}
+.ntn-experiment-config.ntn-visual-beta .ntn-mini-copy span:last-child {width:70%}
+.ntn-experiment-config.ntn-visual-beta .ntn-theme-name {display:flex;align-items:center;justify-content:space-between;gap:4px;font-size:13px}
+.ntn-experiment-config.ntn-visual-beta .ntn-theme-mark {visibility:hidden;color:var(--ntn-ui-accent)}
+.ntn-experiment-config.ntn-visual-beta button[aria-pressed="true"] .ntn-theme-mark {visibility:visible}
+.ntn-experiment-config.ntn-visual-beta .ntn-theme-description,.ntn-experiment-config.ntn-visual-beta .ntn-theme-status {font-size:12px;color:var(--ntn-ui-muted)}
+.ntn-experiment-config.ntn-visual-beta .ntn-theme-status:empty {display:none}
+.ntn-experiment-config.ntn-visual-beta .ntn-theme-error {color:var(--ntn-ui-error)}
+.ntn-experiment-config.ntn-visual-beta .ntn-theme-swatches {display:flex;gap:4px;margin-top:auto}
+.ntn-experiment-config.ntn-visual-beta .ntn-theme-swatches span {width:17px;height:12px;border:1px solid var(--ntn-ui-border);border-radius:3px}
+.ntn-experiment-config.ntn-visual-beta .ntn-theme-preview {margin-top:var(--ntn-ui-space-5);padding-top:var(--ntn-ui-space-4);border-top:1px solid var(--ntn-ui-border)}
+.ntn-experiment-config.ntn-visual-beta .ntn-theme-preview h3 {margin:0 0 var(--ntn-ui-space-3)}
+.ntn-experiment-config.ntn-visual-beta .ntn-preview-grid {display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:var(--ntn-ui-space-3)}
+.ntn-experiment-config.ntn-visual-beta .ntn-preview-module {min-width:0;padding:var(--ntn-ui-space-3);background:var(--ntn-ui-surface);border:1px solid var(--ntn-ui-border);border-radius:var(--ntn-ui-radius);color:var(--ntn-ui-text)}
+.ntn-experiment-config.ntn-visual-beta .ntn-preview-module h4 {margin:0 0 var(--ntn-ui-space-3);font:700 16px/1.15 Georgia,serif}
+.ntn-experiment-config.ntn-visual-beta .ntn-preview-album {display:flex;align-items:center;gap:var(--ntn-ui-space-2)}
+.ntn-experiment-config.ntn-visual-beta .ntn-preview-album > div {min-width:0}
+.ntn-experiment-config.ntn-visual-beta .ntn-preview-album strong,.ntn-experiment-config.ntn-visual-beta .ntn-preview-module small {display:block;overflow-wrap:anywhere}
+.ntn-experiment-config.ntn-visual-beta .ntn-preview-cover {flex:0 0 36px;aspect-ratio:1;border:1px solid var(--ntn-ui-border);border-radius:6px;background:linear-gradient(145deg,var(--ntn-ui-raised),var(--ntn-ui-selected))}
+.ntn-experiment-config.ntn-visual-beta .ntn-preview-module small {color:var(--ntn-ui-muted)}
+.ntn-experiment-config.ntn-visual-beta .ntn-preview-action {display:inline-block;padding:2px 6px;background:var(--ntn-ui-selected);border-radius:4px;font-size:11px}
+.ntn-experiment-config.ntn-visual-beta .ntn-preview-report strong {font:700 21px Georgia,serif;color:var(--ntn-ui-accent)}
+.ntn-experiment-config.ntn-visual-beta .ntn-preview-bars {display:grid;gap:4px;margin-top:var(--ntn-ui-space-2)}
+.ntn-experiment-config.ntn-visual-beta .ntn-preview-bars span {height:3px;background:var(--ntn-ui-accent);border-radius:3px}
+@container (max-width:650px) {
+ .ntn-experiment-config.ntn-visual-beta .ntn-theme-grid {grid-template-columns:repeat(2,minmax(0,1fr))}
+ .ntn-experiment-config.ntn-visual-beta .ntn-preview-grid {grid-template-columns:1fr}
+}
+@container (max-width:360px) {
+ .ntn-experiment-config.ntn-visual-beta .ntn-theme-grid {grid-template-columns:1fr}
+}
+.ntn-experiment-config.ntn-visual-beta button[aria-pressed="true"] .ntn-theme-description {color:var(--ntn-ui-text)}
 `;
-const styleId="musical-config-v25-visual-beta-style";
+const styleId="ntn-experimental-config-style";
 if(!document.getElementById(styleId)){
  const st=document.createElement("style");st.id=styleId;st.textContent=css;document.head.appendChild(st);
 }
@@ -153,6 +314,105 @@ async function mkdir(p){
   if(!f)await V.createFolder(acc);
  }
 }
+function configHttp(){
+ const http=typeof requestUrl==="function"?requestUrl:
+  (typeof window!=="undefined"&&typeof window.requestUrl==="function"?window.requestUrl:
+   (typeof require==="function"?require("obsidian").requestUrl:null));
+ if(typeof http!=="function")throw Error("requestUrl indisponível no Obsidian.");
+ return http;
+}
+const ntnMusicBrainzSourceKey="ntn-musicbrainz-source-v1";
+const ntnMusicBrainzActiveSource=Symbol.for("note-to-note.musicbrainz.activeSource");
+const ntnMusicBrainzMethods=[
+ "validMbid","entityTags","artistCreditIds","searchTags","searchByTags","artistReleaseGroups","artistRecordings",
+ "resolveArtistIdentity","resolveRecordingIdentity","searchArtists","searchReleases","searchReleaseGroups",
+ "searchRecordings","lookupArtist","lookupRelease","lookupReleaseGroup","lookupRecording","identifyAlbum",
+ "matchRelease","resolveRelease","resolveListen","coverArt","normalizeName","artistCredits",
+ "searchRecordingDurations","getCachedRecordingDurations","getRequestMetrics"
+];
+let musicBrainzLoadError="", musicBrainzInstalled=null;
+
+function musicBrainzIsNewer(current,target){
+ const installed=String(current).split(".").map(Number);
+ const remote=String(target).split(".").map(Number);
+ for(let i=0;i<3;i++){
+  const a=installed[i]||0,b=remote[i]||0;
+  if(a!==b)return a>b;
+ }
+ return false;
+}
+function evaluateMusicBrainz(source){
+ if(typeof source!=="string"||new TextEncoder().encode(source).byteLength>100000||
+    !source.includes("globalThis.NoteToNoteMusicBrainz"))throw Error("Fonte MusicBrainz inválida.");
+ const scope=new Proxy({NoteToNoteMusicBrainz:undefined},{
+  get(target,key){
+   return Object.hasOwn(target,key)?target[key]:Reflect.get(globalThis,key,globalThis);
+  }
+ });
+ // Validate the export without replacing the active singleton or touching its queue.
+ new Function("requestUrl","globalThis",source)(configHttp(),scope);
+ const service=scope.NoteToNoteMusicBrainz;
+ if(!/^\d+\.\d+\.\d+$/.test(service?.version||"") ||
+    typeof service.resolveListen!=="function"||typeof service.coverArt!=="function")
+  throw Error("Serviço MusicBrainz incompatível.");
+ if(service.distribution==="public"&&!musicBrainzPublicContract(service))
+  throw Error("O recurso MusicBrainz não oferece todas as funções oficiais.");
+ return service;
+}
+function musicBrainzPublicContract(service){
+ return service.distribution==="public" && service.supportsTracklistOnly===true &&
+   ntnMusicBrainzMethods.every(method=>typeof service[method]==="function");
+}
+function activateMusicBrainz(source,service){
+ musicBrainzInstalled={source,version:service.version,distribution:service.distribution};
+ musicBrainzLoadError="";
+ // An already running experimental service has a private queue. Keep it until Obsidian restarts.
+ if(!globalThis.NoteToNoteMusicBrainz){
+  globalThis.NoteToNoteMusicBrainz=service;
+  globalThis[ntnMusicBrainzActiveSource]=source;
+ }
+}
+function initializeMusicBrainz(source){
+ if(musicBrainzInstalled?.source===source)return;
+ const active=globalThis.NoteToNoteMusicBrainz;
+ const service=active&&globalThis[ntnMusicBrainzActiveSource]===source ? active : evaluateMusicBrainz(source);
+ activateMusicBrainz(source,service);
+}
+function musicBrainzDowngrade(current,target,tag){
+ return musicBrainzIsNewer(current,target) && !(tag==="v1.4.0" && current==="1.5.0" && target==="1.0.0");
+}
+function musicBrainzNeedsRestart(){
+ return !!musicBrainzInstalled && globalThis[ntnMusicBrainzActiveSource]!==musicBrainzInstalled.source;
+}
+function storeMusicBrainzSource(content,expectedVersion,tag){
+ const service=evaluateMusicBrainz(content);
+ if(service.version!==expectedVersion)throw Error("Versão MusicBrainz divergente do manifesto.");
+ if(tag==="v1.4.0"&&!musicBrainzPublicContract(service))
+  throw Error("O recurso MusicBrainz não oferece todas as funções oficiais.");
+ const previousSource=localStorage.getItem(ntnMusicBrainzSourceKey);
+ const current=globalThis.NoteToNoteMusicBrainz?.version;
+ const stored=musicBrainzInstalled?.version;
+ if(service.distribution!=="public" &&
+    [globalThis.NoteToNoteMusicBrainz,musicBrainzInstalled].some(installed=>installed?.distribution==="public"))
+  throw Error("A instalação pública do MusicBrainz requer um recurso oficial.");
+ if([current,stored].some(version=>version && musicBrainzDowngrade(version,service.version,tag)))
+  throw Error("O arquivo selecionado é anterior ao serviço instalado.");
+ try{
+  localStorage.setItem(ntnMusicBrainzSourceKey,content);
+  if(localStorage.getItem(ntnMusicBrainzSourceKey)!==content)throw Error("Falha ao gravar o serviço MusicBrainz.");
+ }catch(error){
+  if(localStorage.getItem(ntnMusicBrainzSourceKey)!==previousSource){
+   if(previousSource===null)localStorage.removeItem(ntnMusicBrainzSourceKey);
+   else localStorage.setItem(ntnMusicBrainzSourceKey,previousSource);
+  }
+  throw error;
+ }
+ activateMusicBrainz(content,service);
+}
+try{
+ const source=localStorage.getItem(ntnMusicBrainzSourceKey);
+ if(source)initializeMusicBrainz(source);
+}catch(_){musicBrainzLoadError="Não foi possível carregar a fonte instalada.";}
 async function readConfig(){
  const f=V.getAbstractFileByPath(PATH);if(!f)return null;
  const c=JSON.parse(await V.read(f));
@@ -161,8 +421,15 @@ async function readConfig(){
 }
 async function writeConfig(obj){
  await mkdir(parent(PATH));
- const f=V.getAbstractFileByPath(PATH),s=JSON.stringify(obj,null,2)+"\n";
- if(f)await V.modify(f,s);else await V.create(PATH,s);
+ const file=V.getAbstractFileByPath(PATH);
+ if(file) {
+  await V.process(file,raw=>{
+   const latest=JSON.parse(raw);
+   if(latest.schemaVersion!==1)throw Error("Versão desconhecida de Configuracoes.json");
+   obj.appearance=latest.appearance??defaults.appearance;
+   return JSON.stringify(obj,null,2)+"\n";
+  });
+ }else await V.create(PATH,JSON.stringify(obj,null,2)+"\n");
 }
 async function backup(id){
  const dir=(V.configDir||".obsidian")+"/plugins/"+id,source=dir+"/data.json";
@@ -173,11 +440,13 @@ async function backup(id){
 let cfg=structuredClone(defaults),loadError="";
 try{
  const old=await readConfig();
- if(old)cfg={...defaults,...old,
+ if(old){
+  cfg={...defaults,...old,
   paths:{...defaults.paths,...old.paths},
-  lastfm:{...defaults.lastfm,...old.lastfm},
+  listenbrainz:{...defaults.listenbrainz,...old.listenbrainz},
   integrations:{...defaults.integrations,...old.integrations},
   preferences:{...defaults.preferences,...old.preferences}};
+ }
 }catch(e){loadError=e.message;}
 // Moldura visual: a lógica de atualização, credenciais, plugins e migração é preservada.
 const shell=E("div",R,null,"mc-shell");
@@ -186,17 +455,17 @@ const heroText=E("div",hero);
 E("div",heroText,"NOTE TO NOTE / SISTEMA","mc-eyebrow");
 E("h2",heroText,"Configurações");
 E("div",heroText,"Integrações, módulos, atualizações e manutenção do acervo.","mc-hero-sub");
-E("div",hero,"V2.6.0","mc-version");
+E("div",hero,"V2.7.0","mc-version");
 // Persiste a aba selecionada quando o Dataview reexecuta a nota.
-const mcUiKey="ntn-config-ui:"+V.getName();
+const mcUiKey="ntn-config-experimental-ui:"+V.getName();
 const mcUi=globalThis[mcUiKey]??={tab:"Note to Note"};
 const nav=E("nav",shell,null,"mc-nav"),pages={},tabButtons={};
 nav.setAttribute("aria-label","Seções das configurações");
 const navGroups=[
- ["Note to Note","Contas","Sistema","Plugins"],
+ ["Note to Note","Contas","Aparência","Sistema","Plugins"],
  ["Migrar Datas","Migrar Scrobbles"]
 ];
-const labels={"Note to Note":"Módulos e atualizações","Contas":"Contas","Sistema":"Sistema","Plugins":"Plugins","Migrar Datas":"Migrar datas","Migrar Scrobbles":"Migrar scrobbles"};
+const labels={"Note to Note":"Módulos e atualizações","Contas":"Contas","Aparência":"Aparência","Sistema":"Sistema","Plugins":"Plugins","Migrar Datas":"Migrar datas","Migrar Scrobbles":"Migrar scrobbles"};
 for(let g=0;g<navGroups.length;g++){
  if(g)E("span",nav,null,"mc-nav-divider").setAttribute("aria-hidden","true");
  const group=E("div",nav,null,"mc-nav-group");
@@ -208,12 +477,13 @@ for(let g=0;g<navGroups.length;g++){
 const sectionDescriptions={
  "Note to Note":"Instale, atualize e verifique os módulos oficiais do Note to Note.",
  "Contas":"Configure suas credenciais e teste as conexões musicais.",
+ "Aparência":"Escolha uma paleta para os módulos experimentais.",
  "Sistema":"Ajuste os caminhos e as preferências utilizadas pelos módulos.",
  "Plugins":"Verifique dependências, instale recursos e execute diagnósticos.",
  "Migrar Datas":"Complete as datas de catalogação das notas antigas com backup.",
  "Migrar Scrobbles":"Atualize os contadores de escuta das notas antigas com backup."
 };
-for(const name of ["Note to Note","Contas","Sistema","Plugins","Migrar Datas","Migrar Scrobbles"]){
+for(const name of ["Note to Note","Contas","Aparência","Sistema","Plugins","Migrar Datas","Migrar Scrobbles"]){
  const page=E("div",shell,null,"mc-page");pages[name]=page;
  const heading=E("div",page,null,"mc-section-head");
  E("h3",heading,name==="Note to Note"?"Módulos e atualizações":name);
@@ -230,50 +500,93 @@ function tab(name){
 }
 const info=note(shell,loadError?"Falha ao carregar configuração: "+loadError:"Configurações carregadas. Salve após alterar os campos.");
 info.classList.add("mc-status");
-function message(s,error=false){info.textContent=s;info.style.color=error?"var(--color-red)":"var(--text-muted)";}
+function message(s,error=false){info.textContent=s;info.style.color=error?"var(--ntn-ui-error)":"var(--ntn-ui-muted)";}
 // CONTAS
-const lf=card(pages.Contas,"Last.fm");
-E("div",lf,"Crie uma chave para consultar suas audições.","mc-muted");
-link(lf,"Criar API Key no Last.fm","https://www.last.fm/api/account/create");
-const lfg=grid(lf),lfUser=field(lfg,"Nome de usuário",cfg.lastfm.username),lfKey=field(lfg,"API Key",cfg.lastfm.apiKey,true);
-const lfStatus=note(lf,"Conexão não testada.");
-btn(actions(lf),"Testar Last.fm",async()=>{
- const user=lfUser.value.trim(),key=lfKey.value.trim();
- if(!user||!/^[a-f0-9]{32}$/i.test(key))throw Error("Informe usuário e API Key de 32 caracteres.");
- const url="https://ws.audioscrobbler.com/2.0/?method=user.getinfo&format=json&user="+encodeURIComponent(user)+"&api_key="+encodeURIComponent(key);
- const http = typeof requestUrl === "function" ? requestUrl : (typeof require === "function" ? require("obsidian").requestUrl : null);
- if(!http)throw Error("A API requestUrl do Obsidian não está disponível neste ambiente.");
- const response=await http({url,method:"GET",throw:false});
- const data=response.json||JSON.parse(response.text);
- if(data.error||!data.user)throw Error(data.message||"Não foi possível validar o Last.fm.");
- lfStatus.textContent="✓ Conectado: "+data.user.name+" • Scrobbles: "+(data.user.playcount||"—");
- message("Conexão Last.fm validada.");
-},true);
-const sp=card(pages.Contas,"Spotify API");
-E("div",sp,"Crie uma aplicação no Spotify Developer Dashboard e configure suas credenciais no plugin Spotify API.","mc-muted");
-link(sp,"Abrir Spotify Developer Dashboard","https://developer.spotify.com/dashboard");
-note(sp,"Em sua aplicação, abra Settings → Redirect URIs, cadastre a URL abaixo e salve. Ela deve ser idêntica à utilizada pelo plugin.");
-const redirect=E("code",sp,REDIRECT);redirect.style.display="block";redirect.style.margin="10px 0";
-btn(actions(sp),"Copiar Redirect URI",async()=>{
- try{await navigator.clipboard.writeText(REDIRECT);}
- catch(e){throw Error("Selecione e copie manualmente: "+REDIRECT);}
- message("Redirect URI copiada.");
+const lb=card(pages.Contas,"ListenBrainz");
+E("div",lb,"Configure o perfil público. O token é opcional e será mantido ao desativar a integração.","mc-muted");
+const lbEnabled=check(lb,"Habilitar integração ListenBrainz",cfg.listenbrainz.enabled);
+const lbg=grid(lb),lbUser=field(lbg,"Nome de usuário",cfg.listenbrainz.username),lbToken=field(lbg,"Token opcional (vazio: manter atual)","",true);
+note(lb,"O token não é exibido após salvar. Para atualizar, informe um novo token; deixe vazio para preservar o atual.");
+const lbRemoveToken=check(lb,"Remover token salvo ao salvar configurações",false);
+btn(actions(lb),"Testar perfil ListenBrainz",async()=>{
+ const user=lbUser.value.trim();
+ if(!user)throw Error("Informe o nome de usuário ListenBrainz.");
+ const response=await configHttp()({url:"https://api.listenbrainz.org/1/user/"+encodeURIComponent(user)+"/listens?count=1",method:"GET",throw:false,headers:{"User-Agent":"NoteToNote/2.7 (Obsidian)","Accept":"application/json"}});
+ if(response.status<200||response.status>=300)throw Error("ListenBrainz HTTP "+response.status);
+ let data;
+ try{data=response.json||JSON.parse(response.text);}catch(_){throw Error("ListenBrainz retornou uma resposta inválida.");}
+ if(!Array.isArray(data?.payload?.listens))throw Error("Resposta do ListenBrainz sem histórico válido.");
+ message("Perfil público acessível. O teste não valida o token opcional.");
 });
-const spStatus=note(sp,"Verificando plugin...");
-const spg=grid(sp),spId=field(spg,"Client ID (vazio: manter atual)"),spSecret=field(spg,"Client Secret (vazio: manter atual)","",true);
+const sp=card(pages.Contas,"Spotify");
+const spStatus=note(sp,"Verificando conexão...");
+const spa=actions(sp);
+const spSetup=E("details",sp);
+const spSummary=E("summary",spSetup,"Configurar ou trocar conta");
+E("div",spSetup,"Crie uma aplicação e informe suas credenciais. Depois, conecte sua conta.","mc-muted");
+link(spSetup,"Abrir painel do Spotify","https://developer.spotify.com/dashboard");
+E("div",spSetup,"Em Settings → Redirect URIs, cadastre este endereço:","mc-muted");
+E("code",spSetup,REDIRECT);
+btn(actions(spSetup),"Copiar endereço",async()=>{
+ try{await navigator.clipboard.writeText(REDIRECT);}
+ catch(_){throw Error("Selecione e copie o endereço acima.");}
+ message("Endereço copiado.");
+});
+const spg=grid(spSetup);
+const spId=field(spg,"Client ID");
+const spSecret=field(spg,"Client Secret","",true);
+E("div",spSetup,"Campos vazios preservam as credenciais salvas.","mc-muted");
+let spotifyCheckGeneration=0;
 function spState(){
  const p=plugin("spotify-api"),s=p?.settings;
  return {p,s,ready:!!(s?.spotify_client_id&&s?.spotify_client_secret)};
 }
-function refreshSpotify(){
- const {p,s}=spState();
- spStatus.textContent=!p?"Spotify API não está ativo.":(
- "Client ID: "+(s.spotify_client_id?"configurado":"ausente")+
- " • Client Secret: "+(s.spotify_client_secret?"configurado":"ausente")+
- " • Login: "+(s.spotify_access_token?.refresh_token?"token salvo (não validado)":"pendente"));
+const spPrimary=btn(spa,"Verificar conexão",async()=>{
+ const {p,ready}=spState();
+ if(!p){spSetup.open=true;message("Instale e ative Spotify API em Plugins da comunidade.",true);return;}
+ if(!ready){spSetup.open=true;spId.focus();return;}
+ if(spPrimary.dataset.action==="connect"){
+  const command=A.commands?.commands?.["spotify-api:spotify-auth-login"];
+  if(typeof command?.callback!=="function")throw Error("Abra as configurações do plugin Spotify API para conectar.");
+  await command.callback();
+  message("Conclua a autorização no navegador e verifique a conexão ao retornar.");
+  spPrimary.dataset.action="verify";spPrimary.textContent="Verificar conexão";
+  return;
+ }
+ await refreshSpotify();
+},true);
+async function refreshSpotify(){
+ const generation=++spotifyCheckGeneration;
+ const {p,s,ready}=spState();
+ spPrimary.disabled=false;
+ spPrimary.dataset.action="verify";
+ if(!p){
+  spStatus.textContent="Plugin Spotify API ausente ou desativado.";
+  spPrimary.textContent="Como instalar";return;
+ }
+ if(!ready){
+  spStatus.textContent="Configure suas credenciais para conectar.";
+  spPrimary.textContent="Configurar Spotify";return;
+ }
+ spStatus.textContent="Verificando conexão...";
+ spPrimary.disabled=true;
+ try{
+  if(typeof window.spotifysdk?.currentUser?.profile!=="function")throw Error("SDK indisponível");
+  const profile=await window.spotifysdk.currentUser.profile();
+  if(!profile?.id)throw Error("Perfil inválido");
+  if(generation!==spotifyCheckGeneration)return;
+  spStatus.textContent="Conectado como "+(profile.display_name||profile.id)+" · conexão verificada";
+  spPrimary.textContent="Verificar conexão";
+ }catch(_){
+  if(generation!==spotifyCheckGeneration)return;
+  spStatus.textContent="Conexão não verificada. Autorize a conta ou tente verificar novamente.";
+  spPrimary.textContent=s?.spotify_access_token?.refresh_token?"Reconectar conta":"Conectar conta";
+  spPrimary.dataset.action="connect";
+ }finally{
+  if(generation===spotifyCheckGeneration)spPrimary.disabled=false;
+ }
 }
-const spa=actions(sp);
-btn(spa,"Salvar credenciais Spotify",async()=>{
+btn(actions(spSetup),"Salvar credenciais Spotify",async()=>{
  const {p,s}=spState();if(!p?.saveSettings||!s)throw Error("Ative o plugin Spotify API.");
  const id=spId.value.trim(),secret=spSecret.value.trim();
  if(!id&&!secret){message("Nenhuma credencial nova informada.");return;}
@@ -288,20 +601,124 @@ btn(spa,"Salvar credenciais Spotify",async()=>{
   message("Spotify atualizado."+(b?" Backup: "+b:"")+(changed?" Autorize a conta novamente.":""));
  }catch(e){Object.assign(s,previous);try{await p.saveSettings();}catch(_){}throw e;}
 },true);
-btn(spa,"Autorizar conta Spotify",async()=>{
- const {ready}=spState();if(!ready)throw Error("Preencha e salve as credenciais primeiro.");
- const command=A.commands?.commands?.["spotify-api:spotify-auth-login"];
- if(typeof command?.callback!=="function")throw Error("Abra Configurações → Spotify API e use o login do plugin.");
- command.callback();message("Conclua a autorização no navegador.");
-});
-btn(spa,"Testar conexão Spotify",async()=>{
- if(!window.spotifysdk?.currentUser?.profile)throw Error("SDK Spotify indisponível. Faça login pelo plugin.");
- const profile=await window.spotifysdk.currentUser.profile();
- spStatus.textContent="✓ Conectado: "+(profile.display_name||profile.id);
- message("Spotify validado.");
-});
-btn(spa,"Atualizar status",async()=>refreshSpotify());
+btn(actions(spSetup),"Verificar conexão",refreshSpotify);
+// APARÊNCIA
+async function persistAppearance(theme) {
+ const merge = raw => {
+  const current = JSON.parse(raw);
+  if (!current || current.schemaVersion !== 1) throw Error("Versão desconhecida de Configuracoes.json");
+  const appearance = current.appearance;
+  current.appearance = {...(appearance && typeof appearance === "object" && !Array.isArray(appearance) ? appearance : {}), theme};
+  return JSON.stringify(current,null,2)+"\n";
+ };
+ await mkdir(parent(PATH));
+ const file = V.getAbstractFileByPath(PATH);
+ if (file) await V.process(file,merge);
+ else {
+  try { await V.create(PATH,merge(JSON.stringify(defaults))); }
+  catch (error) {
+   const created = V.getAbstractFileByPath(PATH);
+   if (!created) throw error;
+   await V.process(created,merge);
+  }
+ }
+ ntnAppearance.publish(theme);
+}
+const appearancePage = pages["Aparência"];
+const appearanceThemes = [
+ ["default","Padrão do Obsidian","Acompanha o tema e o destaque do cofre."],
+ ["blue","Azul","A paleta clássica do Note to Note."],
+ ["orange","Laranja","Tons quentes do Diário original."],
+ ["green","Verde","Tons orgânicos e discretos."],
+ ["mono","Monocromático","Cinzas neutros e contraste contido."],
+ ["purple","Violeta","Tons suaves e frios."]
+];
+const themeGrid = E("div",appearancePage,null,"ntn-theme-grid");
+themeGrid.setAttribute("role","group");
+themeGrid.setAttribute("aria-label","Temas");
+const themeStatus = E("p",appearancePage,"","ntn-theme-status");
+themeStatus.setAttribute("role","status");
+let themeSaving = false;
+const themeButtons = [];
+for (const [id,name,description] of appearanceThemes) {
+ const button = E("button",themeGrid,null,"ntn-theme-choice");
+ button.type = "button";
+ button.dataset.themeChoice = id;
+ button.setAttribute("aria-pressed",String(ntnAppearance.current() === id));
+ themeButtons.push(button);
+ const miniature = E("span",button,null,"ntn-theme-miniature");
+ miniature.setAttribute("aria-hidden","true");
+ ntnAppearance.preview(miniature,id);
+ E("span",miniature,null,"ntn-mini-header");
+ const mockRows = E("span",miniature,null,"ntn-mini-rows");
+ E("span",mockRows,null,"ntn-mini-cover");
+ const mockCopy = E("span",mockRows,null,"ntn-mini-copy");
+ E("span",mockCopy);
+ E("span",mockCopy);
+ const titleRow = E("span",button,null,"ntn-theme-name");
+ E("strong",titleRow,name);
+ E("span",titleRow,"✓","ntn-theme-mark").setAttribute("aria-hidden","true");
+ E("span",button,description,"ntn-theme-description");
+ const swatches = E("span",button,null,"ntn-theme-swatches");
+ swatches.setAttribute("aria-hidden","true");
+ ntnAppearance.preview(swatches,id);
+ for (const role of ["bg","surface","raised","accent","selected"]) {
+  const swatch = E("span",swatches);
+  swatch.style.background = "var(--ntn-ui-"+role+")";
+ }
+ button.addEventListener("click",async()=>{
+  if (themeSaving || id === ntnAppearance.current()) return;
+  themeSaving = true;
+  themeGrid.setAttribute("aria-busy","true");
+  for (const choice of themeButtons) choice.disabled = true;
+  themeStatus.textContent = "";
+  themeStatus.classList.remove("ntn-theme-error");
+  try {
+   await persistAppearance(id);
+   themeStatus.textContent = "Tema aplicado.";
+  } catch (error) {
+   themeStatus.classList.add("ntn-theme-error");
+   themeStatus.textContent = "Não foi possível salvar a aparência. "+error.message;
+  } finally {
+   themeSaving = false;
+   themeGrid.removeAttribute("aria-busy");
+   for (const choice of themeButtons) choice.disabled = false;
+   if (button.isConnected) button.focus();
+  }
+ });
+}
+
+const previewSection = E("section",appearancePage,null,"ntn-theme-preview");
+E("h3",previewSection,"Prévia");
+const previewGrid = E("div",previewSection,null,"ntn-preview-grid");
+function previewModule(name, cls) {
+ const example = E("article",previewGrid,null,"ntn-preview-module "+cls);
+ E("h4",example,name);
+ return example;
+}
+const diaryPreview = previewModule("Diário Musical","ntn-preview-diary");
+const diaryRow = E("div",diaryPreview,null,"ntn-preview-album");
+E("span",diaryRow,null,"ntn-preview-cover").setAttribute("aria-hidden","true");
+const diaryText = E("div",diaryRow);
+E("strong",diaryText,"Álbum recente");
+E("small",diaryText,"Biblioteca de álbuns");
+
+const roulettePreview = previewModule("Roleta Musical","ntn-preview-roulette");
+const rouletteRow = E("div",roulettePreview,null,"ntn-preview-album");
+E("span",rouletteRow,null,"ntn-preview-cover").setAttribute("aria-hidden","true");
+const rouletteText = E("div",rouletteRow);
+E("strong",rouletteText,"Álbum sorteado");
+E("span",rouletteText,"Abrir álbum","ntn-preview-action");
+
+const reportPreview = previewModule("Relatório Musical","ntn-preview-report");
+E("strong",reportPreview,"42");
+E("small",reportPreview,"Audições no período");
+const exampleChart = E("div",reportPreview,null,"ntn-preview-bars");
+exampleChart.setAttribute("aria-hidden","true");
+for (const value of ["88%","63%","38%"]) E("span",exampleChart).style.width = value;
+
 // SISTEMA
+
 const paths=card(pages.Sistema,"Diretórios");
 const pg=grid(paths),rootInput=field(pg,"Pasta de álbuns",cfg.paths.musicRoot),centralInput=field(pg,"Pasta Central",cfg.paths.central),feedbackInput=field(pg,"Arquivo de feedback",cfg.paths.feedback);
 note(paths,"Alterar caminhos não move os arquivos existentes.");
@@ -314,16 +731,17 @@ function values(){
  const root=norm(rootInput.value),central=norm(centralInput.value),feedback=norm(feedbackInput.value);
  if(!central.startsWith(root+"/"))throw Error("A Central deve ficar dentro da pasta de músicas.");
  if(!feedback.startsWith(central+"/")||!feedback.endsWith(".md"))throw Error("O feedback deve ser um .md dentro da Central.");
- const key=lfKey.value.trim();if(key&&!/^[a-f0-9]{32}$/i.test(key))throw Error("API Key Last.fm inválida.");
  return {...cfg,schemaVersion:1,
   paths:{...cfg.paths,musicRoot:root,central,feedback},
-  lastfm:{...cfg.lastfm,username:lfUser.value.trim(),apiKey:key},
+  listenbrainz:{...cfg.listenbrainz,enabled:lbEnabled.checked,username:lbUser.value.trim(),token:lbRemoveToken.checked?"":lbToken.value.trim()||cfg.listenbrainz.token},
   integrations:{...cfg.integrations,spotifyEnabled:spEnabled.checked,mediaDbEnabled:mediaEnabled.checked}};
 }
 btn(actions(save),"Salvar Configuracoes.json",async()=>{
+ if(loadError)throw Error("Corrija o arquivo de configuração existente antes de salvar: "+loadError);
  const next=values();
+ if(next.listenbrainz.enabled&&!next.listenbrainz.username)throw Error("Informe o usuário ListenBrainz ou desative a integração.");
  if(V.getAbstractFileByPath(PATH)&&!window.confirm("Atualizar Configuracoes.json?"))return;
- await writeConfig(next);cfg=next;message("✓ Salvo em "+PATH);await diagnosis();
+ await writeConfig(next);cfg=next;lbToken.value="";lbRemoveToken.checked=false;message("✓ Salvo em "+PATH);await diagnosis();
 },true);
 btn(actions(save),"Criar pastas ausentes",async()=>{
  const c=values();await mkdir(c.paths.musicRoot);await mkdir(c.paths.central);await mkdir(parent(PATH));message("Pastas verificadas/criadas.");await diagnosis();
@@ -479,11 +897,15 @@ async function diagnosis(){
  lines.push("Configuração: "+(V.getAbstractFileByPath(PATH)?"encontrada":"não encontrada"));
  const p=plugin("obsidian-media-db-plugin");
  if(p?.settings)lines.push("MediaDB destino: "+(p.settings.musicReleaseFolder||"não configurado"));
+ const service=globalThis.NoteToNoteMusicBrainz;
+ lines.push("MusicBrainz: "+(musicBrainzLoadError?"falha ao carregar — "+musicBrainzLoadError:
+  service?.version?"ativo · v"+service.version:"ausente neste dispositivo"));
+ if(musicBrainzNeedsRestart())lines.push("MusicBrainz instalado: v"+musicBrainzInstalled.version+" · reinicie o Obsidian para ativar.");
  diag.textContent=lines.join("\n");
 }
 btn(actions(dc),"Executar diagnóstico",diagnosis,true);
 
-// NOTE TO NOTE — GERENCIADOR DE MÓDULOS V2.3.1
+// NOTE TO NOTE — GERENCIADOR DE MÓDULOS V2.7.0
 // Não modifica o Configuracoes.json nem as notas de álbuns.
 const ntnRepo="heitormiguelviana/note-to-note";
 const ntnApi="https://api.github.com/repos/"+ntnRepo+"/releases/latest";
@@ -502,17 +924,19 @@ const ntnAllowed={
 // Valida esses valores, mas NUNCA os usa como caminho de escrita.
 const ntnLegacyDestinations=Object.fromEntries(Object.entries(ntnAllowed).map(([id,path])=>
  [id,id==="configuracoes"?path:"Musicas/Sistema/"+path]));
+const ntnRequiredIds=["configuracoes","diario","relatorio","roleta","monitor"];
 const ntnSources={configuracoes:"Configuracoes.md",diario:"Diario.Musical.md",central:"Central.md",relatorio:"Relatorio.md",roleta:"Roleta.md",monitor:"Monitor.md"};
+const ntnSharedAssetContract={musicbrainz:{source:"MusicBrainz.js",storageKey:ntnMusicBrainzSourceKey}};
 const ntnPage=pages["Note to Note"];
 const ntnIntro=card(ntnPage,"Instalação e atualizações");
-E("div",ntnIntro,"Gerencie os seis módulos pela última release estável do GitHub. Os nomes das notas no Obsidian são preservados. Nenhuma atualização é automática.","mc-muted");
+E("div",ntnIntro,"Gerencie os módulos disponíveis na última release estável do GitHub. O serviço MusicBrainz compartilhado é validado e atualizado junto com os módulos, sem arquivo adicional no cofre.","mc-muted");
 const ntnActions=actions(ntnIntro);
 const ntnStatus=note(ntnIntro,"Clique em Verificar atualizações para consultar o GitHub.");
 const ntnList=E("div",ntnPage);
 const ntnFooter=card(ntnPage,"Segurança e backups");
 note(ntnFooter,"Antes de substituir uma nota, é criado e validado um backup em "+ntnBackupDir+". O arquivo Configuracoes.json, as notas dos álbuns e o plugin CataloguedAt não são alterados por este gerenciador. Notas existentes com conteúdo diferente do oficial são sinalizadas como modificadas.");
 let ntnRelease=null,ntnBusy=false,ntnRows=[];
-function ntnSay(text,error=false){ntnStatus.textContent=text;ntnStatus.style.color=error?"var(--color-red)":"var(--text-muted)";}
+function ntnSay(text,error=false){ntnStatus.textContent=text;ntnStatus.style.color=error?"var(--ntn-ui-error)":"var(--ntn-ui-muted)";}
 function ntnHex(bytes){return Array.from(bytes,b=>b.toString(16).padStart(2,"0")).join("");}
 async function ntnHash(bytes){
  const subtle=globalThis.crypto?.subtle;
@@ -522,8 +946,7 @@ async function ntnHash(bytes){
 }
 function ntnBytes(response){return response.arrayBuffer?new Uint8Array(response.arrayBuffer):new TextEncoder().encode(response.text);}
 async function ntnGet(url,accept="application/vnd.github+json"){
- const http=typeof requestUrl==="function"?requestUrl:(typeof require==="function"?require("obsidian").requestUrl:null);
- if(!http)throw Error("requestUrl indisponível no Obsidian.");
+ const http=configHttp();
  const r=await http({url,method:"GET",throw:false,headers:{Accept:accept}});
  if(r.status<200||r.status>=300)throw Error("HTTP "+r.status+" em "+url);
  return r;
@@ -538,7 +961,7 @@ async function ntnRemote(){
  if(!manifestAsset||manifestAsset.size>100000)throw Error("Manifesto ausente ou excessivamente grande.");
  const mres=await ntnGet(manifestAsset.browser_download_url,"application/octet-stream");
  const mbytes=ntnBytes(mres);
- if(mbytes.byteLength>100000)throw Error("Manifesto excede o limite de tamanho.");
+ if(mbytes.byteLength!==manifestAsset.size||mbytes.byteLength>100000)throw Error("Manifesto excede o limite de tamanho.");
  const manifest=JSON.parse(new TextDecoder("utf-8",{fatal:true}).decode(mbytes));
  if(manifest.schemaVersion!==1||manifest.project!=="Note to Note"||manifest.release!==release.tag_name.slice(1)||!Array.isArray(manifest.components))throw Error("Manifesto incompatível com a release.");
  const ids=new Set();
@@ -553,8 +976,23 @@ async function ntnRemote(){
   if(!asset||asset.size!==c.sizeBytes)throw Error("Anexo ausente ou tamanho divergente: "+c.source);
   modules.push({c:{...c,destination:ntnAllowed[c.id]},asset});
  }
- if(ids.size!==Object.keys(ntnAllowed).length)throw Error("O manifesto não contém todos os seis módulos.");
- return {release,modules};
+ const missing=ntnRequiredIds.filter(id=>!ids.has(id));
+ if(missing.length)throw Error("Módulos obrigatórios ausentes no manifesto: "+missing.join(", "));
+ const sharedAssets=[];
+ if(manifest.sharedAssets!==undefined&&!Array.isArray(manifest.sharedAssets))throw Error("Lista de recursos compartilhados inválida.");
+ for(const assetInfo of (manifest.sharedAssets||[])){
+  const contract=ntnSharedAssetContract[assetInfo.id];
+  if(!contract||assetInfo.source!==contract.source||assetInfo.storageKey!==contract.storageKey||sharedAssets.some(x=>x.c.id===assetInfo.id)||!ntnValidHash(assetInfo.sha256)||
+     !Number.isSafeInteger(assetInfo.sizeBytes)||assetInfo.sizeBytes<1||assetInfo.sizeBytes>100000||
+     typeof assetInfo.version!=="string"||!/^[0-9]+(?:\.[0-9]+){1,2}$/.test(assetInfo.version))throw Error("Recurso compartilhado inválido.");
+  const asset=ntnAsset(release,assetInfo.source);
+  if(!asset||asset.size!==assetInfo.sizeBytes)throw Error("Anexo compartilhado ausente ou com tamanho divergente: "+assetInfo.source);
+  sharedAssets.push({c:assetInfo,asset,storageKey:contract.storageKey});
+ }
+ if(manifest.release==="1.4.0" && (ids.size!==ntnRequiredIds.length ||
+    sharedAssets.length!==1 || sharedAssets[0].c.version!=="1.0.0"))
+  throw Error("A v1.4.0 requer cinco módulos oficiais e MusicBrainz 1.0.0.");
+ return {release,modules,sharedAssets};
 }
 async function ntnState(){
  try{if(!await V.adapter.exists(ntnStatePath))return {};
@@ -569,7 +1007,19 @@ async function ntnWriteState(modules){
  if(await V.adapter.exists(ntnStatePath))await V.adapter.write(ntnStatePath,data);
  else await V.adapter.write(ntnStatePath,data);
 }
-async function ntnLocal(item,state){
+function ntnModuleVersion(id,content){
+ const lines=content.split("\n",115).filter(line=>line.startsWith("//"));
+ const pattern={
+  configuracoes:/CENTRAL DE CONFIGURAÇÕES V(\d+\.\d+\.\d+)/,
+  diario:/DIÁRIO MUSICAL — V(\d+\.\d+\.\d+)/,
+  central:/CENTRAL MUSICAL — V(\d+\.\d+\.\d+)/,
+  relatorio:/RELATÓRIO MUSICAL V(\d+\.\d+\.\d+)/,
+  roleta:/ROLETA MUSICAL — V(\d+\.\d+\.\d+)/,
+  monitor:/^\/\/ V(\d+\.\d+\.\d+) —/
+ }[id];
+ return lines.map(line=>line.match(pattern)?.[1]).find(Boolean);
+}
+async function ntnLocal(item,state,tag){
  const path=item.c.destination;
  if(!await V.adapter.exists(path))return {status:"Ausente",exists:false};
  const stat=await V.adapter.stat(path);
@@ -578,7 +1028,12 @@ async function ntnLocal(item,state){
  const hash=await ntnHash(new Uint8Array(data));
  if(hash.toLowerCase()===item.c.sha256.toLowerCase())return {status:"Atualizado",exists:true,hash};
  const previous=state[item.c.id];
- if(previous&&previous.sha256===hash)return {status:"Versão anterior: v"+previous.version,exists:true,hash};
+ const recognized=previous?.sha256?.toLowerCase()===hash.toLowerCase();
+ const version=recognized?previous.version:ntnModuleVersion(item.c.id,new TextDecoder().decode(data));
+ const monitorMigration=tag==="v1.4.0" && item.c.id==="monitor" && version==="1.31.0" && item.c.version==="1.4.0";
+ if(version && !monitorMigration && musicBrainzIsNewer(version,item.c.version))
+  return {status:"Versão local mais recente: v"+version,exists:true,hash,protected:true};
+ if(version)return {status:"Arquivo v"+version+" diferente do oficial",exists:true,hash};
  return {status:"Arquivo existente/modificado",exists:true,hash};
 }
 async function ntnRefresh(){
@@ -586,8 +1041,8 @@ async function ntnRefresh(){
  const remote=await ntnRemote();
  const state=await ntnState();
  const rows=[];
- for(const item of remote.modules)rows.push({...item,local:await ntnLocal(item,state)});
- ntnRelease={tag:remote.release.tag_name,rows};
+ for(const item of remote.modules)rows.push({...item,local:await ntnLocal(item,state,remote.release.tag_name)});
+ ntnRelease={tag:remote.release.tag_name,rows,sharedAssets:remote.sharedAssets};
  ntnList.replaceChildren();ntnRows=[];
  for(const row of rows){
   const panel=card(ntnList,row.c.name+" · v"+row.c.version);
@@ -597,10 +1052,11 @@ async function ntnRefresh(){
   const b=btn(group,row.local.exists?"Atualizar / reinstalar":"Instalar",async()=>{
    await ntnInstall([row.c.id]);
   },!row.local.exists);
-  if(row.local.status==="Atualizado")b.disabled=true;
+  if(row.local.status==="Atualizado"||row.local.protected)b.disabled=true;
   ntnRows.push({row,button:b,stateLabel});
  }
- ntnSay("Release "+remote.release.tag_name+" verificada. Selecione um módulo ou use Instalar / atualizar todos.");
+ await renderSharedStatus();
+ ntnSay("Release "+remote.release.tag_name+" verificada. "+(remote.sharedAssets.length?"O serviço MusicBrainz será sincronizado ao instalar ou atualizar módulos.":"Esta release não distribui o serviço MusicBrainz."));
 }
 async function ntnBackup(path){
  await mkdir(ntnBackupDir);
@@ -629,12 +1085,27 @@ async function ntnInstall(ids){
   for(const item of wanted){
    const known=ntnRelease.rows.find(x=>x.c.id===item.c.id);
    if(!known||known.c.sha256!==item.c.sha256)throw Error("Manifesto alterado. Verifique novamente.");
-   const local=await ntnLocal(item,state);
+   const local=await ntnLocal(item,state,fresh.release.tag_name);
+   if(local.protected)throw Error(item.c.name+" já possui uma versão local mais recente.");
    if(local.status==="Atualizado")continue;
    pending.push({...item,local});
   }
-  if(!pending.length){ntnSay("Todos os módulos selecionados já estão atualizados.");return;}
-  const summary=pending.map(x=>"• "+x.c.name+" — "+(x.local.exists?"substituir com backup":"instalar")).join("\n");
+  const sharedPending=[];
+  for(const shared of fresh.sharedAssets){
+   const known=ntnRelease.sharedAssets.find(x=>x.c.id===shared.c.id);
+   if(!known||known.c.sha256!==shared.c.sha256)throw Error("Recurso compartilhado alterado. Verifique novamente.");
+   const current=localStorage.getItem(shared.storageKey)||"";
+   const currentHash=current?await ntnHash(new TextEncoder().encode(current)):"";
+   if(currentHash.toLowerCase()!==shared.c.sha256.toLowerCase())sharedPending.push(shared);
+  }
+  if(fresh.sharedAssets.length!==ntnRelease.sharedAssets.length)throw Error("Recursos compartilhados alterados. Verifique novamente.");
+  if(!pending.length&&!sharedPending.length){
+    const source=localStorage.getItem(ntnMusicBrainzSourceKey);
+    if(source)initializeMusicBrainz(source);
+    await renderSharedStatus();
+    ntnSay("Módulos e serviço compartilhado já estão atualizados.");return;
+   }
+  const summary=[...pending.map(x=>"• "+x.c.name+" — "+(x.local.exists?"substituir com backup":"instalar")),...sharedPending.map(x=>"• Serviço compartilhado MusicBrainz — atualizar")].join("\n");
   if(!window.confirm("Note to Note — confirmar alterações:\n\n"+summary+"\n\nAs configurações pessoais e os álbuns não serão alterados.")){
    ntnSay("Operação cancelada. Nenhum módulo foi modificado.");return;
   }
@@ -645,7 +1116,18 @@ async function ntnInstall(ids){
    const bytes=ntnBytes(response);
    if(bytes.byteLength!==item.c.sizeBytes||await ntnHash(bytes)!==item.c.sha256.toLowerCase())throw Error("Verificação de integridade falhou: "+item.c.name);
    item.content=new TextDecoder("utf-8",{fatal:true}).decode(bytes);
-   if(!item.content.trimStart().startsWith("```dataviewjs"))throw Error("Formato inesperado em "+item.c.name);
+   const block=item.content.trim().match(/^```dataviewjs\r?\n([\s\S]+)\r?\n```$/);
+   if(!block)throw Error("Formato inesperado em "+item.c.name);
+   const AsyncFunction=Object.getPrototypeOf(async function(){}).constructor;
+   try{new AsyncFunction(block[1]);}catch(_){throw Error("DataviewJS inválido em "+item.c.name);}
+  }
+  for(const shared of sharedPending){
+   ntnSay("Baixando e validando serviço compartilhado MusicBrainz...");
+   const response=await ntnGet(shared.asset.browser_download_url,"application/octet-stream");
+   const bytes=ntnBytes(response);
+   if(bytes.byteLength!==shared.c.sizeBytes||await ntnHash(bytes)!==shared.c.sha256.toLowerCase())throw Error("Verificação de integridade falhou: serviço MusicBrainz.");
+   const content=new TextDecoder("utf-8",{fatal:true}).decode(bytes);
+   storeMusicBrainzSource(content,shared.c.version,fresh.release.tag_name);
   }
   const completed=[],failures=[];
   for(const item of pending){
@@ -671,12 +1153,52 @@ async function ntnInstall(ids){
    }
   }
   if(failures.length)ntnSay("Concluídos: "+completed.length+". Falha: "+failures.join("; ")+". Confira os backups antes de tentar novamente.",true);
-  else ntnSay("✓ "+completed.length+" módulo(s) instalado(s)/atualizado(s). "+completed.join("; "));
+  else ntnSay("✓ "+completed.length+" módulo(s) instalado(s)/atualizado(s)."+
+    (fresh.sharedAssets.length ? musicBrainzNeedsRestart()
+      ? " Reinicie o Obsidian para ativar o MusicBrainz instalado."
+      : " MusicBrainz disponível. Reabra os módulos já abertos para carregar o serviço." : ""));
   // Se o próprio configurador foi atualizado, a nota pode recarregar. Reabra-a para ver o novo gerenciador.
   if(!pending.some(x=>x.c.id==="configuracoes"))await ntnRefresh();
  }catch(e){ntnSay("Erro: "+(e?.message||e),true);console.error("Note to Note Manager",e);}
- finally{ntnBusy=false;}
+ finally{ntnBusy=false;await renderSharedStatus();}
 }
+const sharedCard=card(ntnPage,"Serviços compartilhados");
+const sharedRow=E("div",sharedCard,null,"mc-row");
+E("strong",sharedRow,"MusicBrainz");
+const sharedStatus=E("span",sharedRow,"Verificando instalação local...","mc-muted");
+const sharedDescription=E("div",sharedCard,"Gerenciado pelas atualizações do Note to Note neste dispositivo.","mc-muted");
+const sharedActions=actions(sharedCard);
+const sharedButton=btn(sharedActions,"Instalar MusicBrainz",async()=>{
+ if(ntnBusy)return;
+ try{
+  if(!ntnRelease)await ntnRefresh();
+  if(!ntnRelease?.sharedAssets.some(item=>item.c.id==="musicbrainz"))
+   throw Error("A release estável consultada não distribui MusicBrainz.");
+  await ntnInstall([]);
+ }finally{await renderSharedStatus();await diagnosis();}
+});
+async function renderSharedStatus(){
+ const source=localStorage.getItem(ntnMusicBrainzSourceKey);
+ const version=source&&!musicBrainzLoadError?musicBrainzInstalled?.version:null;
+ const remote=ntnRelease?.sharedAssets.find(item=>item.c.id==="musicbrainz");
+ const installed=!!version;
+ let status=installed?"v"+version+" · Instalado neste dispositivo":source?"Falha ao carregar":"Não instalado neste dispositivo";
+ let label=installed?"Atualizar MusicBrainz":source?"Reparar MusicBrainz":"Instalar MusicBrainz";
+ let show=!installed;
+ if(remote){
+  let matches=false;
+  try{matches=!!source&&await ntnHash(new TextEncoder().encode(source))===remote.c.sha256.toLowerCase();}catch(_){ }
+  if(matches&&installed&&version===remote.c.version){status="v"+version+" · Atualizado";show=false;}
+  else if(installed&&musicBrainzDowngrade(version,remote.c.version,ntnRelease.tag)){status="v"+version+" · Versão local mais recente";show=false;}
+  else {show=true;if(installed)status="v"+version+" · Atualização disponível (v"+remote.c.version+")";}
+ }else if(ntnRelease){show=false;status+=" · Não distribuído nesta release";}
+ if(installed&&musicBrainzNeedsRestart())status+=" · Reinicie o Obsidian para ativar";
+ sharedStatus.textContent=status;
+ sharedButton.textContent=label;
+ sharedActions.style.display=show?"":"none";
+ sharedDescription.textContent="Gerenciado pelas atualizações do Note to Note neste dispositivo. Reabra os módulos que já estavam abertos.";
+}
+await renderSharedStatus();
 // Migração explícita das notas que a V2.3 colocou em Musicas/Sistema/.
 // Só move arquivos identificados pela assinatura oficial da release ou pelo registro local.
 async function ntnRelocate(){
@@ -749,12 +1271,12 @@ async function ntnRelocate(){
 btn(ntnActions,"Mover módulos antigos para a raiz",ntnRelocate);
 btn(ntnActions,"Verificar atualizações",async()=>{
  if(ntnBusy)return;ntnBusy=true;
- try{await ntnRefresh();}catch(e){ntnRelease=null;ntnList.replaceChildren();ntnSay("Erro: "+(e?.message||e),true);}
+ try{await ntnRefresh();}catch(e){ntnRelease=null;ntnList.replaceChildren();await renderSharedStatus();ntnSay("Erro: "+(e?.message||e),true);}
  finally{ntnBusy=false;}
 },true);
 btn(ntnActions,"Instalar / atualizar todos",async()=>{
  if(!ntnRelease)throw Error("Verifique as atualizações primeiro.");
- await ntnInstall(ntnRelease.rows.filter(x=>x.local.status!=="Atualizado").map(x=>x.c.id));
+ await ntnInstall(ntnRelease.rows.filter(x=>x.local.status!=="Atualizado"&&!x.local.protected).map(x=>x.c.id));
 });
 
 

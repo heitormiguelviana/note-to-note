@@ -1,38 +1,110 @@
 ```dataviewjs
-// ============================================================
-// 🎲 ROLETA MUSICAL — V1.3.0
-// ============================================================
-// V0.43: caminhos e chave Last.fm vindos da Central de Configurações.
-// Modo "Já catalogado": sorteia direto das notas de Musicas/
-// (funciona offline). O Spotify serve só para abrir o álbum.
-// Demais modos: biblioteca de álbuns salvos no Spotify.
-// Duração: Spotify → Last.fm (fallback)
-//
-// Novo na V0.42:
-// - Filtro por quantidade de scrobbles (propriedade "scrobbles" das
-//   notas): igual, maior, maior ou igual, menor, menor ou igual
-// - Vale no modo "Já catalogado" (candidatos = notas), junto com os
-//   demais filtros do acervo; leitura apenas, nada é escrito nas notas
-// - Modos "Qualquer" e "Não catalogado" (candidatos vindos do Spotify)
-//   não usam o filtro: álbuns sem nota não têm contagem
-//
-// Novo na V0.41:
-// - Filtro de gêneros musicais (tags do Last.fm), em todos os modos
-// - Seleção múltipla, combinação OR/AND e opção p/ álbuns sem gênero
-// - Cache próprio de gêneros (roleta-albuns-genres-v041)
-// - Consulta incremental com concorrência limitada
-//
-// Novo na V0.40:
-// - Filtro de nota por intervalo (campos numéricos 1–10, liga/desliga)
-// - Filtro de tempo por cataloguedAt (há mais de / nos últimos)
-// - Filtros de acervo só aparecem em "Já catalogado"
-// - Detecção de álbuns catalogados reescrita (links, listas,
-//   edições, artistas, IDs do Spotify nas notas)
-//
-// Dependência (opcional no modo catalogado):
-// Community Plugin → Spotify API (window.spotifysdk)
-// ============================================================
+// NTN APARÊNCIA — INÍCIO DO BLOCO COMPARTILHADO
+const ntnAppearance = (() => {
+  const path = "Musicas/Sistema/Configuracoes.json";
+  const roles = ["bg", "surface", "raised", "border", "text", "muted", "accent", "selected"];
+  const palettes = {
+    default: ["var(--background-primary)", "var(--background-secondary)",
+      "var(--background-modifier-hover)", "var(--background-modifier-border)",
+      "var(--text-normal)", "var(--text-muted)", "var(--text-accent, var(--interactive-accent))",
+      "var(--background-modifier-active-hover, var(--background-modifier-hover))"],
+    blue: ["#191d23", "#22272e", "#292f38", "#3b4652", "#e9edf0", "#a6b2bf", "#9bb6ce", "#2c3b4a"],
+    orange: ["#211c18", "#2b251f", "#373029", "#51453a", "#f3ece3", "#c2b5a8", "#efb76d", "#833e30"],
+    green: ["#181e1b", "#222b26", "#2b3630", "#35463c", "#e5ede7", "#a4b5a9", "#91b89e", "#304638"],
+    mono: ["#151515", "#222222", "#2c2c2c", "#363636", "#eeeeee", "#a3a3a3", "#dedede", "#393939"],
+    purple: ["#1d1924", "#292331", "#342c40", "#41364e", "#eee8f5", "#b2a5c2", "#b49bd8", "#443453"]
+  };
+  const specials = {
+    orange: { wash:"#2b241e", action:"#964936", "action-border":"#b66b52", "action-text":"#fff4e9" }
+  };
+  const fixedStatus = { success:"#8fc5ad", warning:"#d9bb82", error:"#e3a0a0" };
+  const nativeStatus = {
+    success:"var(--text-success, var(--color-green))",
+    warning:"var(--text-warning, var(--color-yellow))",
+    error:"var(--text-error, var(--color-red))"
+  };
+  const normalize = value => typeof value === "string" && Object.hasOwn(palettes, value) ? value : "blue";
+  function paint(node, theme) {
+    node.setAttribute("data-ntn-theme", theme);
+    roles.forEach((role, i) => node.style.setProperty("--ntn-ui-" + role, palettes[theme][i]));
+    for (const [role, value] of Object.entries(theme === "default" ? nativeStatus : fixedStatus)) {
+      node.style.setProperty("--ntn-ui-" + role, value);
+    }
+    for (const role of Object.keys(specials.orange)) {
+      const value = specials[theme]?.[role];
+      if (value) node.style.setProperty("--ntn-ui-" + role, value);
+      else node.style.removeProperty("--ntn-ui-" + role);
+    }
+    if (theme === "default") node.style.removeProperty("color-scheme");
+    else node.style.setProperty("color-scheme", "dark");
+  }
+  const key = Symbol.for("note-to-note.appearance.experimental");
+  const shared = globalThis[key] ||= {vaults: new WeakMap(), next: 0};
+  const vault = dv.app.vault;
+  let api = shared.vaults.get(vault);
+  if (api) return api;
 
+  const scope = String(++shared.next);
+  const documents = new Set();
+  const registered = new WeakSet();
+  let current = "blue";
+  let generation = 0;
+  let scheduled = false;
+  function publish(value) {
+    generation++;
+    current = normalize(value);
+    for (const ref of documents) {
+      const doc = ref.deref();
+      if (!doc || doc.defaultView?.closed) { documents.delete(ref); continue; }
+      for (const node of doc.querySelectorAll('[data-ntn-appearance="' + scope + '"]')) {
+        paint(node, current);
+        node.querySelectorAll(".ntn-theme-choice").forEach(button => {
+          button.setAttribute("aria-pressed", String(button.dataset.themeChoice === current));
+        });
+      }
+    }
+  }
+  async function refresh() {
+    const revision = ++generation;
+    try {
+      const file = vault.getAbstractFileByPath(path);
+      const value = file ? JSON.parse(await vault.read(file)).appearance?.theme : undefined;
+      if (revision === generation) publish(value);
+    } catch (_) { /* Preserve the last valid appearance during a failed or partial sync. */ }
+  }
+  function changed(file, oldPath) {
+    if ((file?.path !== path && oldPath !== path) || scheduled) return;
+    scheduled = true;
+    queueMicrotask(() => { scheduled = false; void refresh(); });
+  }
+  api = {
+    mount(node) {
+      const doc = node.ownerDocument;
+      if (!registered.has(doc)) {
+        registered.add(doc);
+        documents.add(new WeakRef(doc));
+      }
+      node.setAttribute("data-ntn-appearance", scope);
+      paint(node, current);
+    },
+    preview(node, value) { paint(node, normalize(value)); },
+    publish,
+    current: () => current
+  };
+  shared.vaults.set(vault, api);
+  if (typeof vault.on === "function") {
+    for (const event of ["create", "modify", "delete", "rename"]) vault.on(event, changed);
+  }
+  api.ready = refresh();
+  return api;
+})();
+// NTN APARÊNCIA — FIM DO BLOCO COMPARTILHADO
+
+// ============================================================
+// 🎲 ROLETA MUSICAL — V1.4.0
+// ============================================================
+// Acervo local e biblioteca Spotify opcional. Metadados consultados sob demanda.
+// ============================================================
 
 // ============================================================
 // CONFIGURAÇÃO
@@ -47,7 +119,7 @@ try {
     musicalConfig = JSON.parse(await dv.app.vault.cachedRead(configFile));
   }
 } catch (error) {
-  console.warn("[Roleta V0.43] Não foi possível ler configurações compartilhadas; usando padrões.", error);
+  console.warn("[Roleta V1.4.0] Não foi possível ler configurações compartilhadas; usando padrões.", error);
 }
 
 const CFG = {
@@ -56,34 +128,21 @@ const CFG = {
 
   // mantido da V0.3 para preservar suas escolhas salvas
   stateKey: "roleta-albuns-v03",
+  spotifyEnabled: musicalConfig?.integrations?.spotifyEnabled !== false,
 
   pageSize: 50,
   maxLibraryPages: 100,
 
   durationConcurrency: 4,
 
-  durationCacheKey: "roleta-albuns-duration-v03",
+  durationCacheKey: "roleta-albuns-duration-v14",
   linkCacheKey: "roleta-albuns-links-v04",
-
-  // V0.41 — cache próprio de gêneros (separado dos demais)
-  genreCacheKey: "roleta-albuns-genres-v041",
 
   ratingMin: 1,
   ratingMax: 10,
   ratingStep: 0.5,
 
-  // LAST.FM — fallback de duração e fonte das tags de gênero (V0.41)
-  lastfmURL: "https://ws.audioscrobbler.com/2.0/",
-  lastfmKey: musicalConfig?.lastfm?.apiKey || "",
-
-  // V0.41 — consulta de gêneros
-  genreConcurrency: 3,          // requisições simultâneas (valor inicial a testar)
-  genreMinCount: 10,            // tags com contagem (0–100) abaixo disso são ignoradas
-  genreMaxTags: 8,              // máximo de tags guardadas por álbum/artista
-  genreFoundTTLDays: 180,       // quando "com tags" volta a ser consultado
-  genreNoneTTLDays: 30,         // quando "sem tags úteis" volta a ser consultado
-  genreMaxConsecutiveFailures: 6, // interrompe a carga se a API/rede cair
-  genreListLimit: 250           // máximo de chips desenhados de uma vez
+  maxConsecutiveFailures: 6 // interrompe a carga de durações se a API/rede cair
 };
 
 // Campos aceitos nas notas (frontmatter)
@@ -94,72 +153,15 @@ const CATALOGUED_FIELDS = ["cataloguedAt", "catalogued_at", "catalogedAt", "cata
 const COVER_FIELDS = ["cover", "coverUrl", "cover_url", "image", "imageUrl", "poster", "capa", "thumbnail", "artwork", "albumArt"];
 const SCROBBLES_FIELDS = ["scrobbles"];
 
-// V0.41 — Normalização de tags de gênero (constantes ficam aqui em cima
-// porque loadState() roda logo abaixo)
-
-// Variações de escrita do MESMO gênero. Agrupamento explícito e pequeno:
-// nunca junta gêneros diferentes (Rock ≠ Post-Rock ≠ Alternative Rock).
-const GENRE_ALIASES = {
-  "hiphop": "hip hop",
-  "rnb": "r and b",
-  "r n b": "r and b",
-  "drumnbass": "drum and bass",
-  "drum n bass": "drum and bass",
-  "dnb": "drum and bass",
-  "lofi": "lo fi",
-  "postrock": "post rock",
-  "postpunk": "post punk",
-  "triphop": "trip hop"
-};
-
-// Nome de exibição para chaves normalizadas (o resto vira Title Case)
-const GENRE_LABELS = {
-  "hip hop": "Hip-Hop",
-  "r and b": "R&B",
-  "idm": "IDM",
-  "edm": "EDM",
-  "ost": "OST",
-  "mpb": "MPB",
-  "k pop": "K-Pop",
-  "j pop": "J-Pop",
-  "uk garage": "UK Garage",
-  "lo fi": "Lo-Fi",
-  "post rock": "Post-Rock",
-  "post punk": "Post-Punk",
-  "trip hop": "Trip-Hop",
-  "drum and bass": "Drum and Bass"
-};
-
-// Tags evidentemente não-gênero (rótulos de organização, opinião, formato…).
-// Compara a chave normalizada. Edite à vontade.
-const GENRE_JUNK = new Set([
-  "seen live", "favorites", "favourites", "favorite", "favourite",
-  "favorite albums", "favourite albums", "favorite songs", "favourite songs",
-  "albums i own", "albums i love", "owned", "own", "love", "loved",
-  "awesome", "amazing", "beautiful", "good", "great", "best", "cool",
-  "all", "albums", "album", "ep", "lp", "single", "singles", "mixtape",
-  "spotify", "unknown", "check out", "to listen",
-  "male vocalists", "female vocalists", "male vocalist", "female vocalist", "vocalists"
-]);
-
-const GENRE_JUNK_PATTERNS = [
-  /^\d+$/,                 // anos: "2015"
-  /^\d{2,4}s$/,            // décadas: "90s", "1990s"
-  /favou?rite/,
-  /\blisteners\b/,         // "under 2000 listeners"
-  /\bseen live\b/,
-  /\bowned?\b/,
-  /^(?:my|i|to) /          // "my music", "i love", "to listen"
-];
-
-
 // ============================================================
 // ESTADO
 // ============================================================
 
 const DEFAULT_STATE = {
-  duration: "any",
-  catalog: "any",
+  durationEnabled: false,
+  durationMin: null,
+  durationMax: null,
+  catalog: CFG.spotifyEnabled ? "any" : "catalogued",
   type: "album",
   artist: "all",
 
@@ -181,14 +183,13 @@ const DEFAULT_STATE = {
   drawMode: "random",
   animationEnabled: true,
   soundMode: "full", // efeitos elaborados fixos
-  soundVolume: 30, // volume moderado fixo
-
-  // V0.41 — filtro de gêneros
-  genres: [],                  // chaves normalizadas dos gêneros selecionados
-  genreMatch: "any",           // "any" (OR) | "all" (AND)
-  includeUnknownGenres: false  // incluir álbuns sem gênero identificado
+  soundVolume: 30 // volume moderado fixo
 };
 
+// Remove apenas os caches privativos da funcionalidade descontinuada.
+for (const key of ["roleta-albuns-genres-v041", "roleta-albuns-genres-v14"]) {
+  try { localStorage.removeItem(key); } catch {}
+}
 let state = loadState();
 
 let spotifyLibrary = [];
@@ -197,24 +198,6 @@ let catalogEntries = [];
 
 let durationCache = loadJSON(CFG.durationCacheKey);
 let linkCache = loadJSON(CFG.linkCacheKey);
-
-// V0.41 — cache de gêneros: { albums: {"artista|título": reg}, artists: {"artista": reg} }
-// reg = { status: "found" | "none", tags: [{key, name, count}], at: timestamp }
-let genreCache = loadGenreCache();
-
-let approxMatches = 0;
-
-// V0.41 — estado volátil da consulta de gêneros (não persiste)
-let genreRun = 0;                         // "geração": invalida cargas antigas
-let genreBusy = false;
-let genreProgress = null;                 // { done, total, failed }
-let genreMessage = "";
-let genreSearch = "";
-let genreUI = null;                       // referências do bloco de interface
-let genreSaveTimer = null;
-const genreFailures = new Set();          // álbuns com falha TEMPORÁRIA nesta sessão
-const genreArtistInflight = new Map();    // evita consultar o mesmo artista 2x ao mesmo tempo
-
 
 // ============================================================
 // UTILITÁRIOS
@@ -289,9 +272,6 @@ function esc(value) {
     .replace(/'/g, "&#039;");
 }
 
-function sleep(ms) {
-  return new Promise(resolve => setTimeout(resolve, ms));
-}
 
 function formatDuration(ms) {
   if (!ms || ms <= 0) return "—";
@@ -305,16 +285,11 @@ function formatDuration(ms) {
   return `${minutes} min`;
 }
 
-function durationBucket(ms) {
-  if (!ms || ms <= 0) return "unknown";
-
-  const minutes = ms / 60000;
-
-  if (minutes <= 30) return "short";
-  if (minutes <= 55) return "medium";
-  if (minutes <= 89) return "long";
-
-  return "epic";
+function durationLimit(value) {
+  if (value == null || (typeof value === "string" && !value.trim())) return null;
+  if (typeof value !== "number" && typeof value !== "string") return undefined;
+  const minutes = Number(value);
+  return Number.isSafeInteger(minutes) && minutes >= 0 ? minutes : undefined;
 }
 
 function loadJSON(key) {
@@ -332,7 +307,6 @@ function saveJSON(key, value) {
   } catch {}
 }
 
-const saveDurationCache = () => saveJSON(CFG.durationCacheKey, durationCache);
 const saveLinkCache = () => saveJSON(CFG.linkCacheKey, linkCache);
 
 function openURL(url) {
@@ -399,31 +373,40 @@ function formatDate(ms) {
 // ESTADO / CACHE
 // ============================================================
 
-// V0.41 — valida a lista de gêneros salva (sempre devolve um array NOVO)
-function sanitizeGenreList(value) {
-  if (!Array.isArray(value)) return [];
-
-  const out = [];
-
-  for (const item of value) {
-    if (typeof item !== "string") continue;
-
-    const key = item.trim();
-
-    if (key && !out.includes(key)) out.push(key);
-    if (out.length >= 60) break;
-  }
-
-  return out;
-}
-
 function loadState() {
   try {
     const raw = localStorage.getItem(CFG.stateKey);
 
-    if (!raw) return { ...DEFAULT_STATE, genres: [] };
+    if (!raw) return { ...DEFAULT_STATE };
 
     const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return { ...DEFAULT_STATE };
+
+    // Migração da primeira revisão 1.4.0 e versões anteriores.
+    let changed = false;
+    for (const key of ["genres", "genreMatch", "includeUnknownGenres"]) {
+      if (!Object.prototype.hasOwnProperty.call(parsed, key)) continue;
+      delete parsed[key];
+      changed = true;
+    }
+    if (Object.prototype.hasOwnProperty.call(parsed, "duration")) {
+      const legacy = new Map([["short", [null, 30]], ["medium", [31, 55]],
+        ["long", [56, 89]], ["epic", [90, null]]]);
+      if (!Object.prototype.hasOwnProperty.call(parsed, "durationEnabled")) {
+        const limits = legacy.get(parsed.duration);
+        parsed.durationEnabled = !!limits;
+        [parsed.durationMin, parsed.durationMax] = limits || [null, null];
+      }
+      delete parsed.duration;
+      changed = true;
+    }
+    const min = durationLimit(parsed.durationMin) ?? null;
+    const max = durationLimit(parsed.durationMax) ?? null;
+    const inverted = min !== null && max !== null && min > max;
+    parsed.durationMin = inverted ? max : min;
+    parsed.durationMax = inverted ? min : max;
+    parsed.durationEnabled = parsed.durationEnabled === true;
+    if (changed) saveJSON(CFG.stateKey, parsed);
     const s = { ...DEFAULT_STATE, ...parsed };
 
     // migra o filtro de nota antigo (any / rated / 8plus / 9plus)
@@ -470,16 +453,9 @@ function loadState() {
     s.soundMode = "full";
     s.soundVolume = 30;
 
-    // V0.41 — estado antigo sem os campos novos recebe os padrões
-    s.genres = sanitizeGenreList(parsed.genres);
-
-    if (!["any", "all"].includes(s.genreMatch)) s.genreMatch = "any";
-
-    s.includeUnknownGenres = s.includeUnknownGenres === true;
-
     return s;
   } catch {
-    return { ...DEFAULT_STATE, genres: [] };
+    return { ...DEFAULT_STATE };
   }
 }
 
@@ -488,36 +464,6 @@ function saveState() {
     localStorage.setItem(CFG.stateKey, JSON.stringify(state));
   } catch {}
 }
-
-// V0.41 — cache de gêneros
-function loadGenreCache() {
-  const raw = loadJSON(CFG.genreCacheKey);
-
-  return {
-    albums: raw.albums && typeof raw.albums === "object" ? raw.albums : {},
-    artists: raw.artists && typeof raw.artists === "object" ? raw.artists : {}
-  };
-}
-
-// now = true grava na hora; senão agrupa gravações (evita reescrever a cada requisição)
-function saveGenreCache(now = false) {
-  if (now) {
-    if (genreSaveTimer) clearTimeout(genreSaveTimer);
-
-    genreSaveTimer = null;
-    saveJSON(CFG.genreCacheKey, genreCache);
-
-    return;
-  }
-
-  if (genreSaveTimer) return;
-
-  genreSaveTimer = setTimeout(() => {
-    genreSaveTimer = null;
-    saveJSON(CFG.genreCacheKey, genreCache);
-  }, 1000);
-}
-
 
 // ============================================================
 // CORRESPONDÊNCIA DE ÁLBUNS (nota ↔ Spotify)
@@ -696,8 +642,13 @@ function findMatch(index, entry) {
 // SPOTIFY SDK
 // ============================================================
 
+function spotifySDK() {
+  return CFG.spotifyEnabled ? window.spotifysdk : null;
+}
+
 function getSpotifySDK() {
-  const sdk = window.spotifysdk;
+  if (!CFG.spotifyEnabled) throw new Error("Spotify desativado nas Configurações.");
+  const sdk = spotifySDK();
 
   if (!sdk) {
     throw new Error(
@@ -770,11 +721,7 @@ async function spotifySavedAlbums(offset = 0) {
     }
   }
 
-  if (lastError) {
-    console.error("[Roleta V0.42] Erro ao obter biblioteca do Spotify:", lastError);
-  }
-
-  return null;
+  throw lastError || new Error("Biblioteca indisponível no SDK do Spotify.");
 }
 
 
@@ -786,50 +733,14 @@ async function spotifySavedAlbums(offset = 0) {
 async function spotifyAlbumTracks(id, offset = 0) {
   const sdk = getSpotifySDK();
 
-  const limit = CFG.pageSize;
-
-  const methods = [
-    sdk.albums?.tracks,
-    sdk.albums?.getTracks,
-    sdk.albums?.getAlbumTracks,
-    sdk.getAlbumTracks
-  ];
-
-  let lastError = null;
-
-  for (const originalMethod of methods) {
-    if (typeof originalMethod !== "function") continue;
-
-    const method = originalMethod.bind(
-      originalMethod === sdk.albums?.tracks ||
-      originalMethod === sdk.albums?.getTracks ||
-      originalMethod === sdk.albums?.getAlbumTracks
-        ? sdk.albums
-        : sdk
-    );
-
-    for (const args of [
-      [id, undefined, limit, offset],
-      [id, limit, offset],
-      [id, offset]
-    ]) {
-      try {
-        const response = await method(...args);
-
-        if (response) return response;
-      } catch (error) {
-        lastError = error;
-      }
-    }
+  if (typeof sdk.albums?.tracks === "function") {
+    return sdk.albums.tracks(id, undefined, CFG.pageSize, offset);
   }
-
-  if (lastError) {
-    console.warn(`[Roleta V0.42] Spotify não conseguiu carregar faixas do álbum ${id}:`, lastError);
-  }
-
+  if (typeof sdk.albums?.getTracks === "function") return sdk.albums.getTracks(id, CFG.pageSize, offset);
+  if (typeof sdk.albums?.getAlbumTracks === "function") return sdk.albums.getAlbumTracks(id, CFG.pageSize, offset);
+  if (typeof sdk.getAlbumTracks === "function") return sdk.getAlbumTracks(id, CFG.pageSize, offset);
   return null;
 }
-
 
 // ============================================================
 // SPOTIFY — ÁLBUM COMPLETO
@@ -838,6 +749,7 @@ async function spotifyAlbumTracks(id, offset = 0) {
 async function spotifyAlbum(id) {
   const sdk = getSpotifySDK();
 
+  let lastError;
   for (const originalMethod of [sdk.albums?.get, sdk.albums?.getAlbum]) {
     if (typeof originalMethod !== "function") continue;
 
@@ -846,10 +758,11 @@ async function spotifyAlbum(id) {
 
       if (response) return response;
     } catch (error) {
-      console.warn(`[Roleta V0.42] Falha ao obter álbum ${id} pelo Spotify:`, error);
+      lastError = error;
     }
   }
 
+  if (lastError) throw lastError;
   return null;
 }
 
@@ -881,190 +794,188 @@ function extractSpotifyTrackDurationMs(track) {
   return 0;
 }
 
-async function loadSpotifyAlbumDuration(album) {
-  if (!album?.id) return 0;
+function positiveNumber(value) {
+  const number = Number(value);
+  return Number.isFinite(number) && number > 0 ? number : 0;
+}
 
+function spotifyPage(response) {
+  if (Array.isArray(response)) return { items: response };
+  return [response, response?.data, response?.tracks, response?.items]
+    .find(page => Array.isArray(page?.items)) || null;
+}
+
+function sumTrackDurations(tracks, durationOf) {
+  if (!tracks.length) return 0;
   let total = 0;
-  let offset = 0;
-
-  try {
-    const fullAlbum = await spotifyAlbum(album.id);
-
-    if (fullAlbum) {
-      for (const track of extractItems(fullAlbum.tracks)) {
-        total += extractSpotifyTrackDurationMs(track);
-      }
-
-      if (total > 0) return total;
-    }
-  } catch (error) {
-    console.warn(`[Roleta V0.42] Erro ao obter duração via álbum completo: ${album.name}`, error);
+  for (const track of tracks) {
+    const ms = durationOf(track);
+    if (!ms) return 0;
+    total += ms;
   }
-
-  total = 0;
-
-  for (let page = 0; page < 100; page++) {
-    const response = await spotifyAlbumTracks(album.id, offset);
-
-    if (!response) break;
-
-    const tracks = extractItems(response);
-
-    if (!tracks.length) break;
-
-    for (const track of tracks) total += extractSpotifyTrackDurationMs(track);
-
-    offset += tracks.length;
-
-    const totalTracks = responseTotal(response);
-
-    if (totalTracks > 0 && offset >= totalTracks) break;
-    if (tracks.length < CFG.pageSize) break;
-  }
-
   return total;
 }
 
-function lastfmEnabled() {
-  return CFG.lastfmKey && CFG.lastfmKey.trim() && CFG.lastfmKey !== "COLOQUE_SUA_LASTFM_KEY_AQUI";
+function completeSpotifyTracks(response, expected = 0) {
+  const page = spotifyPage(response);
+  if (!page || page.next || (page.offset != null && page.offset !== 0)) return 0;
+  const total = positiveNumber(page.total) || expected;
+  if ((expected && total !== expected) || (total ? page.items.length !== total : page.next !== null)) return 0;
+  return sumTrackDurations(page.items, extractSpotifyTrackDurationMs);
 }
 
-async function lastfmAlbumDuration(artist, album) {
-  if (!lastfmEnabled()) return 0;
-
-  const params = new URLSearchParams({
-    method: "album.getInfo",
-    api_key: CFG.lastfmKey,
-    artist,
-    album,
-    autocorrect: "1",
-    format: "json"
-  });
-
+async function loadSpotifyAlbumDuration(album, id = album.id) {
+  let detail = null;
+  let detailError = null;
   try {
-    const response = await fetch(`${CFG.lastfmURL}?${params.toString()}`);
-
-    if (!response.ok) throw new Error(`HTTP ${response.status}`);
-
-    const data = await response.json();
-
-    if (data?.error) throw new Error(data.message || `Last.fm error ${data.error}`);
-
-    const tracks = arr(data?.album?.tracks?.track);
-
-    let totalSeconds = 0;
-
-    for (const track of tracks) {
-      const seconds = Number(track?.duration || 0);
-
-      if (Number.isFinite(seconds) && seconds > 0) totalSeconds += seconds;
-    }
-
-    return totalSeconds > 0 ? totalSeconds * 1000 : 0;
+    detail = await spotifyAlbum(id);
   } catch (error) {
-    console.warn(`[Roleta V0.42] Last.fm não conseguiu obter duração de "${album}" — ${artist}:`, error);
-
-    return 0;
+    detailError = error;
   }
+  const reportedTracks = positiveNumber(detail?.total_tracks);
+  if (reportedTracks && album.totalTracks && reportedTracks !== album.totalTracks) return 0;
+  const expected = reportedTracks || album.totalTracks || 0;
+  const complete = completeSpotifyTracks(detail?.tracks, expected);
+  if (complete) return complete;
+
+  const positions = new Set();
+  const fingerprints = new Set();
+  let total = 0;
+  let offset = 0;
+  let trackCount = expected;
+  for (let pageIndex = 0; pageIndex < CFG.maxLibraryPages; pageIndex++) {
+    const response = await spotifyAlbumTracks(id, offset);
+    if (!response && detailError) throw detailError;
+    const page = spotifyPage(response);
+    if (!page?.items.length || (page.offset != null && page.offset !== offset)) return 0;
+    const reported = positiveNumber(page.total);
+    if (trackCount && reported && reported !== trackCount) return 0;
+    trackCount ||= reported;
+    if (page.offset == null && page.items.every(track => track?.id)) {
+      const fingerprint = JSON.stringify(page.items.map(track => track.id));
+      if (fingerprints.has(fingerprint)) return 0;
+      fingerprints.add(fingerprint);
+    }
+    for (const track of page.items) {
+      const position = track?.disc_number && track?.track_number ? `${track.disc_number}:${track.track_number}` : "";
+      if (position && positions.has(position)) return 0;
+      if (position) positions.add(position);
+    }
+    const ms = sumTrackDurations(page.items, extractSpotifyTrackDurationMs);
+    if (!ms) return 0;
+    total += ms;
+    offset += page.items.length;
+    if (trackCount && offset > trackCount) return 0;
+    if (trackCount && offset === trackCount) return page.next ? 0 : total;
+    if (page.next === null) return trackCount ? 0 : total;
+    if (!trackCount && !page.next) return 0;
+  }
+  return 0;
+}
+
+async function loadMusicBrainzDuration(album, service) {
+  const release = await findMusicBrainzRelease(album, service);
+  const discs = release?.media;
+  if (!Array.isArray(discs) || !discs.length) return 0;
+  const discCount = positiveNumber(release["medium-count"]);
+  if (discCount && discs.length !== discCount) return 0;
+  if (discs.some(disc => !Array.isArray(disc.tracks) ||
+    disc.tracks.length !== positiveNumber(disc["track-count"]))) return 0;
+  const tracks = discs.flatMap(disc => disc.tracks);
+  if (album.totalTracks && tracks.length !== album.totalTracks) return 0;
+  return sumTrackDurations(tracks, track => positiveNumber(track.length));
 }
 
 function cachedDuration(album) {
-  const byId = album.id ? Number(durationCache[album.id]) : 0;
-  const byKey = Number(durationCache["k:" + album.key]);
-
-  return byId > 0 ? byId : byKey > 0 ? byKey : 0;
+  const record = durationCache[metadataKey(album)];
+  return positiveNumber(record?.ms) && ["spotify", "musicbrainz"].includes(record.source) ? record : null;
 }
 
 function storeDuration(album, ms, source) {
   album.durationMs = ms;
-  album.durationLoaded = true;
+  album.durationStatus = "found";
   album.durationSource = source;
-
-  if (album.id) durationCache[album.id] = ms;
-
-  durationCache["k:" + album.key] = ms;
-
-  saveDurationCache();
+  const key = metadataKey(album);
+  durationCache[key] = { ms, source };
+  saveJSON(CFG.durationCacheKey, {...loadJSON(CFG.durationCacheKey), [key]: durationCache[key]});
+  return ms;
 }
 
-// cache → Spotify (se houver ID) → Last.fm
+const pendingDurations = new Map();
 async function loadAlbumDuration(album) {
-  if (!album) return 0;
-
-  if (album.durationLoaded && album.durationMs > 0) return album.durationMs;
-
+  if (album.durationMs > 0) return album.durationMs;
   const cached = cachedDuration(album);
-
-  if (cached > 0) {
-    album.durationMs = cached;
-    album.durationLoaded = true;
-    album.durationSource = "cache";
-
-    return cached;
+  if (cached) {
+    album.durationMs = cached.ms;
+    album.durationSource = cached.source;
+    album.durationStatus = "cached";
+    return cached.ms;
   }
 
-  if (album.id && window.spotifysdk) {
-    try {
-      const ms = await loadSpotifyAlbumDuration(album);
-
-      if (ms > 0) {
-        storeDuration(album, ms, "spotify");
-        return ms;
-      }
-    } catch (error) {
-      console.warn(`[Roleta V0.42] Falha geral no Spotify para "${album.name}":`, error);
-    }
+  const key = metadataKey(album);
+  if (!pendingDurations.has(key)) {
+    pendingDurations.set(key, fetchAlbumDuration(album).finally(() => pendingDurations.delete(key)));
   }
-
-  try {
-    const ms = await lastfmAlbumDuration(album.artists[0] || album.artist, album.name);
-
-    if (ms > 0) {
-      storeDuration(album, ms, "lastfm");
-      return ms;
-    }
-  } catch (error) {
-    console.warn(`[Roleta V0.42] Falha geral no Last.fm para "${album.name}":`, error);
-  }
-
-  album.durationMs = 0;
-  album.durationLoaded = false;
-  album.durationSource = "none";
-
+  const { ms, source, status } = await pendingDurations.get(key);
+  if (ms) return storeDuration(album, ms, source);
+  album.durationStatus = status;
   return 0;
 }
 
-async function enrichDurations(albums) {
-  if (!albums.length) return;
-
-  let cursor = 0;
-
-  async function worker() {
-    while (true) {
-      const index = cursor++;
-
-      if (index >= albums.length) break;
-
-      await loadAlbumDuration(albums[index]);
+async function fetchAlbumDuration(album) {
+  let failed = false;
+  if (spotifySDK()) {
+    try {
+      const ids = album.ids || [];
+      const id = album.verifiedSpotifyId || (ids.length === 1 ? ids[0] : null);
+      const spotify = id ? album : await searchSpotifyAlbum(album);
+      if (id || spotify?.id) {
+        const ms = await loadSpotifyAlbumDuration(spotify, id || spotify.id);
+        if (ms) return { ms, source: "spotify" };
+      }
+    } catch (error) {
+      failed = true;
+      console.warn("[Roleta V1.4.0] Não foi possível consultar a duração no Spotify.", error);
     }
   }
 
-  const amount = Math.min(CFG.durationConcurrency, albums.length);
-
-  await Promise.all(Array.from({ length: amount }, worker));
+  const service = musicBrainz();
+  if (!service) return { status: failed ? "error" : "pending" };
+  try {
+    const ms = await loadMusicBrainzDuration(album, service);
+    if (ms) return { ms, source: "musicbrainz" };
+  } catch (error) {
+    failed = true;
+    console.warn("[Roleta V1.4.0] Não foi possível consultar a duração no MusicBrainz.", error);
+  }
+  return { status: failed ? "error" : "none" };
 }
 
-// Aproveita durações já conhecidas (cache) sem rede.
+async function enrichDurations(albums, onProgress) {
+  let cursor = 0;
+  let done = 0;
+  let consecutiveErrors = 0;
+  async function worker() {
+    while (wrapper.isConnected && consecutiveErrors < CFG.maxConsecutiveFailures) {
+      const album = albums[cursor++];
+      if (!album) break;
+      await loadAlbumDuration(album);
+      consecutiveErrors = album.durationStatus === "error" ? consecutiveErrors + 1 : 0;
+      onProgress?.(++done);
+    }
+  }
+  await Promise.all(Array.from({ length: Math.min(CFG.durationConcurrency, albums.length) }, worker));
+}
+
 function hydrateDurations(entries) {
   for (const album of entries) {
     if (album.durationMs > 0) continue;
 
     const cached = cachedDuration(album);
-
-    if (cached > 0) {
-      album.durationMs = cached;
-      album.durationLoaded = true;
-      album.durationSource = "cache";
+    if (cached) {
+      album.durationMs = cached.ms;
+      album.durationSource = cached.source;
+      album.durationStatus = "cached";
     }
   }
 }
@@ -1096,13 +1007,13 @@ function normalizeSpotifyAlbum(item) {
 
     albumType: norm(raw.album_type || "album"),
     releaseDate: textValue(raw.release_date),
-    totalTracks: Number(raw.total_tracks || 0),
+    totalTracks: positiveNumber(raw.total_tracks),
 
     spotifyUrl: textValue(raw.external_urls?.spotify) || `https://open.spotify.com/album/${id}`,
     image: raw.images?.[0]?.url || "",
 
     durationMs: 0,
-    durationLoaded: false,
+    durationStatus: "pending",
     durationSource: null,
 
     catalogued: false,
@@ -1114,18 +1025,11 @@ function normalizeSpotifyAlbum(item) {
 
   prepareEntry(entry);
 
-  const tracks = extractItems(raw.tracks);
-
-  if (tracks.length) {
-    let total = 0;
-
-    for (const track of tracks) total += extractSpotifyTrackDurationMs(track);
-
-    if (total > 0) {
-      entry.durationMs = total;
-      entry.durationLoaded = true;
-      entry.durationSource = "spotify";
-    }
+  const duration = completeSpotifyTracks(raw.tracks, entry.totalTracks);
+  if (duration) {
+    entry.durationMs = duration;
+    entry.durationSource = "spotify";
+    entry.durationStatus = "found";
   }
 
   return entry;
@@ -1133,35 +1037,36 @@ function normalizeSpotifyAlbum(item) {
 
 async function loadSpotifyLibrary() {
   const map = new Map();
-
-  for (let page = 0; page < CFG.maxLibraryPages; page++) {
-    const offset = page * CFG.pageSize;
-
+  let offset = 0;
+  let finished = false;
+  for (let pageIndex = 0; pageIndex < CFG.maxLibraryPages; pageIndex++) {
     const response = await spotifySavedAlbums(offset);
-
-    if (!response) break;
-
-    const items = extractItems(response);
-
-    if (!items.length) break;
-
-    for (const item of items) {
+    const page = spotifyPage(response);
+    if (!page || (page.offset != null && page.offset !== offset)) {
+      throw new Error("Resposta de biblioteca inválida do Spotify.");
+    }
+    const countBefore = map.size;
+    for (const item of page.items) {
       const album = normalizeSpotifyAlbum(item);
-
       if (album && !map.has(album.id)) map.set(album.id, album);
     }
-
+    offset += page.items.length;
     const total = responseTotal(response);
-
-    if (total > 0 && offset + items.length >= total) break;
-    if (items.length < CFG.pageSize) break;
+    if (offset > 0 && page.items.length && map.size === countBefore) {
+      throw new Error("A paginação da biblioteca Spotify não avançou.");
+    }
+    if (page.next === null || (!page.next && (total ? offset >= total : page.items.length < CFG.pageSize))) {
+      if (total && offset < total) throw new Error("Biblioteca Spotify incompleta.");
+      finished = true;
+      break;
+    }
+    if (!page.items.length) throw new Error("Biblioteca Spotify incompleta.");
   }
+  if (!finished) throw new Error("A biblioteca Spotify excede o limite de páginas da Roleta.");
 
   spotifyLibrary = Array.from(map.values());
   spotifyLoaded = true;
-
   hydrateDurations(spotifyLibrary);
-
   return spotifyLibrary;
 }
 
@@ -1338,25 +1243,27 @@ function loadCatalog() {
 
     if (!artists.length || !album) continue;
 
+    const durationMs = positiveNumber(page.durationMs ?? page.duration_ms);
     result.push(prepareEntry({
       source: "catalog",
       id: null,
       ids: extractSpotifyIds(page),
+      ...catalogMusicBrainzIds(page),
 
       name: album,
       artist: artists.join(", "),
       artists,
 
       albumType: "",
-      releaseDate: "",
-      totalTracks: 0,
+      releaseDate: textValue(page.releaseDate || page.year).match(/^\d{4}(?:-\d{2}(?:-\d{2})?)?/)?.[0] || "",
+      totalTracks: positiveNumber(page.totalTracks ?? page.trackCount),
 
       spotifyUrl: "",
       image: extractCatalogCover(page, path),
 
-      durationMs: 0,
-      durationLoaded: false,
-      durationSource: null,
+      durationMs,
+      durationStatus: durationMs ? "found" : "pending",
+      durationSource: durationMs ? "local" : null,
 
       catalogued: true,
       catalogPath: path,
@@ -1401,12 +1308,10 @@ function rememberLink(entry) {
 }
 
 function linkCatalogWithSpotify() {
-  approxMatches = 0;
-
   // links já descobertos (funciona offline)
   for (const entry of catalogEntries) {
     // ID escrito na própria nota
-    if (!entry.id && entry.ids.length) {
+    if (!entry.id && entry.ids.length === 1) {
       entry.id = entry.ids[0];
       entry.spotifyUrl = `https://open.spotify.com/album/${entry.id}`;
     }
@@ -1428,7 +1333,6 @@ function linkCatalogWithSpotify() {
         album.rating = match.entry.rating;
         album.cataloguedAt = match.entry.cataloguedAt;
 
-        if (match.tier === "approx") approxMatches++;
       } else {
         album.catalogued = false;
         album.catalogPath = null;
@@ -1448,15 +1352,18 @@ function linkCatalogWithSpotify() {
       entry.id = sp.id;
       entry.spotifyUrl = sp.spotifyUrl;
       entry.albumType = sp.albumType;
-      entry.totalTracks = sp.totalTracks;
-      entry.releaseDate = sp.releaseDate;
-      entry.matchTier = match.tier;
+      const verified = entry.ids.length
+        ? match.tier === "id" && entry.ids.length === 1
+        : strictSpotifyMatch(spotifyIndex.byTitle.get(entry.titleKey) || [], entry)?.id === sp.id;
+      if (verified) {
+        entry.verifiedSpotifyId = sp.id;
+      }
 
       if (!entry.image) entry.image = sp.image;
 
-      if (sp.durationMs > 0 && !(entry.durationMs > 0)) {
+      if (verified && sp.durationMs > 0 && !(entry.durationMs > 0)) {
         entry.durationMs = sp.durationMs;
-        entry.durationLoaded = true;
+        entry.durationStatus = sp.durationStatus;
         entry.durationSource = sp.durationSource;
       }
     }
@@ -1468,448 +1375,163 @@ function linkCatalogWithSpotify() {
   hydrateDurations(catalogEntries);
 }
 
-// Link do álbum no Spotify: conhecido → busca pontual → página de busca.
+const MBID = /^[\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12}$/i;
+const MB_SEARCH_LIMIT = 25;
+
+function validMbid(value) {
+  const id = textValue(value).toLowerCase();
+  return MBID.test(id) ? id : "";
+}
+
+function catalogMusicBrainzIds(page) {
+  const fields = [page.file?.frontmatter || {}, page];
+  const validField = aliases => {
+    for (const source of fields) {
+      for (const [key, value] of Object.entries(source)) {
+        if (!aliases.includes(key.toLowerCase().replace(/[^a-z0-9]/g, ""))) continue;
+        const id = listOf(value).map(validMbid).find(Boolean);
+        if (id) return id;
+      }
+    }
+    return "";
+  };
+  const link = textValue(page.url).match(/^https?:\/\/(?:www\.)?musicbrainz\.org\/(release-group|release)\/([\da-f-]+)\/?(?:[?#].*)?$/i);
+  const fromMediaDB = norm(page.dataSource) === "musicbrainz api" ? validMbid(page.id) : "";
+  return {
+    releaseMbid: validField(["musicbrainzreleaseid", "musicbrainzreleasembid", "musicbrainzrelease", "releasembid", "mbreleaseid"]) ||
+      (link?.[1].toLowerCase() === "release" ? validMbid(link[2]) : ""),
+    releaseGroupMbid: validField(["musicbrainzreleasegroupid", "musicbrainzreleasegroupmbid", "musicbrainzreleasegroup", "releasegroupmbid", "mbreleasegroupid"]) ||
+      (link?.[1].toLowerCase() === "release-group" ? validMbid(link[2]) : fromMediaDB),
+    artistMbid: validField(["musicbrainzartistid", "musicbrainzartistmbid", "artistmbid", "mbartistid"])
+  };
+}
+
+function metadataKey(entry) {
+  return JSON.stringify([entry.source, entry.catalogPath || "", entry.ids || [], entry.releaseMbid || "",
+    entry.releaseGroupMbid || "", entry.artistMbid || "", norm(entry.name), (entry.artists || []).map(norm),
+    entry.releaseDate || "", entry.totalTracks || 0]);
+}
+
+function supportsMusicBrainz(service) {
+  const [major, minor] = String(service?.version || "").split(".").map(Number);
+  return major === 1 && (service.distribution === "public" || minor >= 4) && service.supportsTracklistOnly === true &&
+    ["searchReleases", "lookupRelease", "normalizeName", "artistCredits"]
+      .every(method => typeof service[method] === "function");
+}
+
+let musicBrainzSourceChecked = false;
+function musicBrainz() {
+  if (!musicBrainzSourceChecked) {
+    musicBrainzSourceChecked = true;
+    try {
+      const source = localStorage.getItem("ntn-musicbrainz-source-v1");
+      if (source && !globalThis.NoteToNoteMusicBrainz) {
+        const http = typeof requestUrl === "function" ? requestUrl :
+          window.requestUrl || (typeof require === "function" ? require("obsidian").requestUrl : null);
+        new Function("requestUrl", source)(http);
+        if (supportsMusicBrainz(globalThis.NoteToNoteMusicBrainz)) {
+          globalThis[Symbol.for("note-to-note.musicbrainz.activeSource")]=source;
+        }
+      }
+    } catch (error) {
+      console.warn("[Roleta V1.4.0] Serviço MusicBrainz compartilhado indisponível.", error);
+    }
+  }
+  const service = globalThis.NoteToNoteMusicBrainz;
+  return supportsMusicBrainz(service) ? service : null;
+}
+
+function exactCredits(candidate, expected, normalize) {
+  return candidate.length > 0 && expected?.length === candidate.length &&
+    candidate.every((artist, i) => normalize(artist) === normalize(expected[i]));
+}
+
+function compatibleDate(candidate, expected) {
+  if (!expected) return true;
+  return !!candidate && (candidate.startsWith(expected) || expected.startsWith(candidate));
+}
+
+function strictSpotifyMatch(candidates, entry) {
+  const exact = candidates.filter(candidate =>
+    norm(candidate.name) === norm(entry.name) && exactCredits(candidate.artists, entry.artists, norm) &&
+    compatibleDate(candidate.releaseDate, entry.releaseDate) &&
+    (!entry.totalTracks || candidate.totalTracks === entry.totalTracks));
+  return exact.length === 1 ? exact[0] : null;
+}
+
+async function searchSpotifyAlbum(entry) {
+  const sdk = spotifySDK();
+  if (typeof sdk?.search !== "function") return null;
+  const q = `album:${entry.name} artist:${entry.artists[0] || ""}`;
+  const response = await sdk.search(q, ["album"], undefined, 10);
+  const page = spotifyPage(response?.albums || response);
+  if (!page) throw new Error("Resposta de busca inválida do Spotify.");
+  const candidates = new Map(page.items.map(normalizeSpotifyAlbum).filter(Boolean).map(album => [album.id, album]));
+  const exact = strictSpotifyMatch([...candidates.values()], entry);
+  // Uma busca truncada pode omitir outra edição igualmente elegível.
+  return exact && !page.next && (!page.total || page.total <= page.items.length) ? exact : null;
+}
+
+// Mantém a busca aproximada existente para navegação; duração exige edição verificável.
 async function findSpotifyLink(entry) {
   if (entry.spotifyUrl) return entry.spotifyUrl;
-
-  const fallback =
-    "https://open.spotify.com/search/" +
+  const fallback = "https://open.spotify.com/search/" +
     encodeURIComponent(`${entry.artists[0] || ""} ${entry.name}`.trim());
-
-  const sdk = window.spotifysdk;
-
-  if (!sdk || typeof sdk.search !== "function") return fallback;
-
+  const sdk = spotifySDK();
+  if (typeof sdk?.search !== "function") return fallback;
   try {
     const q = `album:${entry.name} artist:${entry.artists[0] || ""}`;
-
-    let response = null;
-
-    try {
-      response = await sdk.search(q, ["album"], undefined, 10);
-    } catch {
-      response = await sdk.search(q, ["album"]);
-    }
-
-    const candidates = extractItems(response)
-      .map(normalizeSpotifyAlbum)
-      .filter(Boolean);
-
+    const response = await sdk.search(q, ["album"], undefined, 10);
+    const candidates = extractItems(response).map(normalizeSpotifyAlbum).filter(Boolean);
     const match = findMatch(buildMatchIndex(candidates), entry);
-
     if (match) {
       entry.id = match.entry.id;
       entry.spotifyUrl = match.entry.spotifyUrl;
-      entry.albumType = entry.albumType || match.entry.albumType;
-
-      if (!entry.image) entry.image = match.entry.image;
-
+      entry.albumType ||= match.entry.albumType;
+      entry.image ||= match.entry.image;
       rememberLink(entry);
       saveLinkCache();
-
       return entry.spotifyUrl;
     }
   } catch (error) {
-    console.warn("[Roleta V0.42] Busca pontual no Spotify falhou:", error);
+    console.warn("[Roleta V1.4.0] Busca pontual no Spotify falhou:", error);
   }
-
   return fallback;
 }
 
-
-// ============================================================
-// GÊNEROS (Last.fm) — V0.41
-// ============================================================
-// Estados de um álbum quanto a gênero (função genreInfo):
-//   found   → há tags úteis (do álbum; ou do artista, como aproximação)
-//   none    → consulta feita, sem tags úteis
-//   pending → consulta ainda não realizada
-//   error   → falha TEMPORÁRIA nesta sessão (nunca vira "none" no cache)
-
-const DAY_MS = 86400000;
-
-// Chave normalizada p/ comparar e deduplicar ("Hip-Hop" = "hip hop" = "hiphop").
-function genreKey(value) {
-  const k = String(value ?? "")
-    .normalize("NFD")
-    .replace(/[\u0300-\u036f]/g, "")
-    .toLowerCase()
-    .replace(/&/g, " and ")
-    .replace(/['’‘`´]/g, "")
-    .replace(/[^\p{L}\p{N}]+/gu, " ")
-    .replace(/\s+/g, " ")
-    .trim();
-
-  return GENRE_ALIASES[k] || k;
+function exactMusicBrainzTitle(entity, entry, service) {
+  const normalize = service.normalizeName;
+  const artistId = validMbid(entity?.["artist-credit"]?.[0]?.artist?.id);
+  return normalize(entity?.title) === normalize(entry.name) &&
+    (!entry.artistMbid || artistId === entry.artistMbid) &&
+    exactCredits(service.artistCredits(entity), entry.artists, normalize);
 }
 
-function titleCaseGenre(text) {
-  return String(text ?? "")
-    .trim()
-    .toLowerCase()
-    .replace(/(^|[\s\-\/(])(\p{L})/gu, (m, sep, ch) => sep + ch.toUpperCase());
+function matchesMusicBrainzEdition(item, entry, service, trackCount = Number(item["track-count"])) {
+  return exactMusicBrainzTitle(item, entry, service) &&
+    (!entry.releaseGroupMbid || item["release-group"]?.id === entry.releaseGroupMbid) &&
+    compatibleDate(item.date, entry.releaseDate) &&
+    (!entry.totalTracks || trackCount === entry.totalTracks);
 }
 
-// Nome legível para exibição (a chave serve só para comparação).
-function genreLabel(key, name) {
-  return GENRE_LABELS[key] || titleCaseGenre(name || key);
+async function matchingMusicBrainzReleases(entry, service) {
+  const candidates = await service.searchReleases(entry.name, entry.artists, MB_SEARCH_LIMIT);
+  return candidates.length < MB_SEARCH_LIMIT
+    ? candidates.filter(item => matchesMusicBrainzEdition(item, entry, service))
+    : [];
 }
 
-function isJunkGenre(key) {
-  if (!key || key.length > 40) return true;
-  if (GENRE_JUNK.has(key)) return true;
-
-  return GENRE_JUNK_PATTERNS.some(rx => rx.test(key));
-}
-
-// Tags brutas do Last.fm → [{ key, name, count }] limpas, sem duplicatas.
-function cleanGenreTags(rawTags, ctx = {}) {
-  const artistKey = genreKey(ctx.artist);
-  const best = new Map();
-
-  for (const t of arr(rawTags)) {
-    const name = String(t?.name ?? "").replace(/\s+/g, " ").trim();
-    const count = Number(t?.count);
-    const key = genreKey(name);
-
-    if (!key || isJunkGenre(key)) continue;
-    if (artistKey && key === artistKey) continue; // tag que é só o nome do artista
-    if (Number.isFinite(count) && count < CFG.genreMinCount) continue;
-
-    const c = Number.isFinite(count) ? count : 0;
-    const prev = best.get(key);
-
-    if (!prev || c > prev.count) best.set(key, { key, name, count: c });
+async function findMusicBrainzRelease(entry, service) {
+  if (entry.releaseMbid) {
+    const release = await service.lookupRelease(entry.releaseMbid, { tracklistOnly: true });
+    return !entry.releaseGroupMbid || release["release-group"]?.id === entry.releaseGroupMbid ? release : null;
   }
-
-  return [...best.values()]
-    .sort((a, b) => b.count - a.count)
-    .slice(0, CFG.genreMaxTags);
+  const exact = await matchingMusicBrainzReleases(entry, service);
+  if (exact.length !== 1 || !validMbid(exact[0].id)) return null;
+  const release = await service.lookupRelease(exact[0].id, { tracklistOnly: true });
+  const trackCount = release.media?.reduce((total, disc) => total + Number(disc["track-count"] || 0), 0);
+  return matchesMusicBrainzEdition(release, entry, service, trackCount) ? release : null;
 }
-
-const recTags = rec => (Array.isArray(rec?.tags) ? rec.tags : []);
-
-function genreRecordFresh(rec) {
-  if (!rec || !rec.at) return false;
-
-  const days = rec.status === "found" ? CFG.genreFoundTTLDays : CFG.genreNoneTTLDays;
-
-  return Date.now() - rec.at < days * DAY_MS;
-}
-
-// Resolve o estado de gênero de um álbum SÓ pelo cache (sem rede).
-function genreInfo(entry) {
-  const failed = genreFailures.has(entry.key);
-  const missing = { state: failed ? "error" : "pending", tags: [], source: null };
-
-  const albumRec = genreCache.albums[entry.key];
-
-  if (!albumRec) return missing;
-
-  if (albumRec.status === "found" && recTags(albumRec).length) {
-    return { state: "found", tags: recTags(albumRec), source: "album" };
-  }
-
-  // álbum sem tags úteis → tags do artista (aproximação)
-  const akey = artistKeyOf(entry.artists?.[0] || "");
-
-  if (!akey) return { state: "none", tags: [], source: null };
-
-  const artistRec = genreCache.artists[akey];
-
-  if (!artistRec) return missing;
-
-  if (artistRec.status === "found" && recTags(artistRec).length) {
-    return { state: "found", tags: recTags(artistRec), source: "artist" };
-  }
-
-  return { state: "none", tags: [], source: null };
-}
-
-// Precisa de consulta? (includeStale: também registros vencidos)
-function needsGenreFetch(entry, includeStale = false) {
-  const a = genreCache.albums[entry.key];
-
-  if (!a) return true;
-  if (includeStale && !genreRecordFresh(a)) return true;
-  if (a.status === "found" && recTags(a).length) return false;
-
-  const akey = artistKeyOf(entry.artists?.[0] || "");
-
-  if (!akey) return false;
-
-  const r = genreCache.artists[akey];
-
-  if (!r) return true;
-
-  return includeStale && !genreRecordFresh(r);
-}
-
-// Uma chamada ao Last.fm. Devolve { notFound, tags } ou LANÇA erro (falha temporária).
-async function lastfmTopTags(method, params) {
-  const query = new URLSearchParams({
-    method,
-    api_key: CFG.lastfmKey,
-    autocorrect: "1",
-    format: "json",
-    ...params
-  });
-
-  const response = await fetch(`${CFG.lastfmURL}?${query.toString()}`);
-
-  let data = null;
-
-  try {
-    data = await response.json();
-  } catch {}
-
-  if (data && data.error) {
-    // 6 = álbum/artista não encontrado → resposta definitiva
-    if (Number(data.error) === 6) return { notFound: true, tags: [] };
-
-    const err = new Error(data.message || `Last.fm error ${data.error}`);
-
-    err.rateLimited = Number(data.error) === 29;
-
-    throw err;
-  }
-
-  if (!response.ok) {
-    const err = new Error(`HTTP ${response.status}`);
-
-    err.rateLimited = response.status === 429;
-
-    throw err;
-  }
-
-  if (!data || typeof data !== "object" || !data.toptags) {
-    throw new Error("Resposta inválida do Last.fm");
-  }
-
-  return { notFound: false, tags: arr(data.toptags.tag) };
-}
-
-// album.getTopTags; se não achar, tenta de novo sem "(Deluxe Edition)" etc.
-async function fetchAlbumTags(artist, albumName) {
-  const names = [albumName];
-  const stripped = stripEdition(albumName);
-
-  if (stripped && stripped !== albumName) names.push(stripped);
-
-  let last = { notFound: true, tags: [] };
-
-  for (const name of names) {
-    const res = await lastfmTopTags("album.getTopTags", { artist, album: name });
-
-    if (!res.notFound && res.tags.length) return res;
-
-    last = res;
-  }
-
-  return last;
-}
-
-// artist.getTopTags (compartilhado entre os álbuns do mesmo artista)
-function ensureArtistGenres(akey, artist, run) {
-  const rec = genreCache.artists[akey];
-  const needs = !rec || !genreRecordFresh(rec) || (run.force && !run.refreshedArtists.has(akey));
-
-  if (!needs) return Promise.resolve(rec);
-  if (genreArtistInflight.has(akey)) return genreArtistInflight.get(akey);
-
-  const promise = (async () => {
-    const res = await lastfmTopTags("artist.getTopTags", { artist });
-    const tags = cleanGenreTags(res.tags, { artist });
-
-    const next = { status: tags.length ? "found" : "none", tags, at: Date.now() };
-
-    genreCache.artists[akey] = next;
-    run.refreshedArtists.add(akey);
-    saveGenreCache();
-
-    return next;
-  })().finally(() => genreArtistInflight.delete(akey));
-
-  genreArtistInflight.set(akey, promise);
-
-  return promise;
-}
-
-// Consulta um álbum: tags do álbum e, se não houver, as do artista.
-// Falha de rede/API LANÇA erro e NÃO grava nada como "sem gênero".
-async function loadEntryGenres(entry, run) {
-  const artist = entry.artists?.[0] || "";
-
-  if (!artist) return;
-
-  const akey = artistKeyOf(artist);
-
-  let albumRec = genreCache.albums[entry.key];
-
-  if (run.force || !albumRec || !genreRecordFresh(albumRec)) {
-    const res = await fetchAlbumTags(artist, entry.name);
-    const tags = cleanGenreTags(res.tags, { artist });
-
-    albumRec = { status: tags.length ? "found" : "none", tags, at: Date.now() };
-
-    genreCache.albums[entry.key] = albumRec;
-    saveGenreCache();
-  }
-
-  if (albumRec.status === "found" && recTags(albumRec).length) return;
-  if (!akey) return;
-
-  await ensureArtistGenres(akey, artist, run);
-}
-
-function cancelGenreLoad(message = "") {
-  genreRun++;
-  genreBusy = false;
-  genreProgress = null;
-  genreMessage = message;
-}
-
-// Carga incremental com concorrência limitada.
-// Uma nova carga (ou cancelamento) invalida a anterior: ela para no próximo item
-// e não mexe mais na interface (o cache já gravado continua válido).
-async function loadGenres(entries, { force = false, onProgress = null } = {}) {
-  const token = ++genreRun;
-  const run = { token, force, refreshedArtists: new Set() };
-
-  const seen = new Set();
-  const todo = [];
-
-  for (const entry of entries) {
-    if (!entry.artists?.length || seen.has(entry.key)) continue;
-
-    seen.add(entry.key);
-
-    if (force || needsGenreFetch(entry, true)) todo.push(entry);
-  }
-
-  const outcome = { total: todo.length, done: 0, failed: 0, aborted: false, cancelled: false };
-
-  if (!todo.length) return outcome;
-
-  genreBusy = true;
-  genreProgress = { done: 0, total: todo.length, failed: 0 };
-  paintGenreMeta();
-
-  let cursor = 0;
-  let consecutive = 0;
-
-  async function worker() {
-    while (token === genreRun && !outcome.aborted) {
-      const index = cursor++;
-
-      if (index >= todo.length) break;
-
-      const entry = todo[index];
-
-      try {
-        await loadEntryGenres(entry, run);
-
-        genreFailures.delete(entry.key);
-        consecutive = 0;
-      } catch (error) {
-        outcome.failed++;
-        consecutive++;
-
-        genreFailures.add(entry.key);
-
-        console.warn(`[Roleta V0.42] Falha temporária ao consultar gêneros de "${entry.name}" — ${entry.artists[0]}:`, error);
-
-        if (consecutive >= CFG.genreMaxConsecutiveFailures) outcome.aborted = true;
-        if (error?.rateLimited) await sleep(4000);
-      }
-
-      outcome.done++;
-
-      if (token !== genreRun) break;
-
-      genreProgress = { done: outcome.done, total: todo.length, failed: outcome.failed };
-
-      if (onProgress) onProgress(outcome.done, todo.length, outcome.failed);
-
-      paintGenreMeta();
-
-      // atualização incremental da lista e das estatísticas
-      if (outcome.done % 10 === 0) {
-        paintGenreList();
-        refreshStats();
-      }
-    }
-  }
-
-  const amount = Math.min(CFG.genreConcurrency, todo.length);
-
-  await Promise.all(Array.from({ length: amount }, worker));
-
-  saveGenreCache(true);
-
-  if (token === genreRun) {
-    genreBusy = false;
-    genreProgress = null;
-  } else {
-    outcome.cancelled = true;
-  }
-
-  return outcome;
-}
-
-function describeGenreOutcome(outcome) {
-  if (outcome.cancelled) return "";
-
-  if (outcome.aborted) {
-    return `⚠️ Carga interrompida após falhas seguidas no Last.fm (${outcome.failed} falha${outcome.failed === 1 ? "" : "s"}). ` +
-      "Verifique a conexão e tente de novo — falhas não são gravadas como “sem gênero”.";
-  }
-
-  if (outcome.failed > 0) {
-    return `⚠️ ${outcome.failed} de ${outcome.total} álbuns falharam. Clique em “Carregar gêneros” para tentar de novo — ` +
-      "falhas não são gravadas como “sem gênero”.";
-  }
-
-  if (!outcome.total) return "Todos os álbuns do conjunto atual já tinham gêneros em cache.";
-
-  return `✅ ${outcome.done} álbum${outcome.done === 1 ? "" : "s"} consultado${outcome.done === 1 ? "" : "s"}.`;
-}
-
-function genreCoverage(list) {
-  const cov = { total: 0, found: 0, none: 0, pending: 0, error: 0 };
-
-  for (const entry of list) {
-    cov.total++;
-    cov[genreInfo(entry).state]++;
-  }
-
-  return cov;
-}
-
-// gênero → { key, label, count } para os álbuns de uma lista
-function buildGenreIndex(list) {
-  const map = new Map();
-
-  for (const entry of list) {
-    const info = genreInfo(entry);
-
-    if (info.state !== "found") continue;
-
-    for (const t of info.tags) {
-      let g = map.get(t.key);
-
-      if (!g) {
-        g = { key: t.key, label: genreLabel(t.key, t.name), count: 0 };
-        map.set(t.key, g);
-      }
-
-      g.count++;
-    }
-  }
-
-  return map;
-}
-
 
 // ============================================================
 // FILTROS
@@ -1920,9 +1542,6 @@ const catalogMode = () => state.catalog === "catalogued";
 const ratingActive = () => catalogMode() && state.ratingEnabled;
 const timeActive = () => catalogMode() && state.timeEnabled;
 const scrobblesActive = () => catalogMode() && state.scrobblesEnabled; // V0.42
-
-// V0.41 — o filtro de gêneros vale em TODOS os modos
-const genreActive = () => Array.isArray(state.genres) && state.genres.length > 0;
 
 function currentPool() {
   return catalogMode() ? catalogEntries : spotifyLibrary;
@@ -1940,10 +1559,17 @@ function timeThreshold() {
   return d.getTime();
 }
 
-function matchesDurationFilter(album) {
-  if (state.duration === "any") return true;
+function hasDurationRestriction() {
+  return state.durationEnabled && (state.durationMin !== null || state.durationMax !== null);
+}
 
-  return durationBucket(album.durationMs) === state.duration;
+function matchesDurationFilter(album) {
+  if (!hasDurationRestriction()) return true;
+
+  const ms = album.durationMs;
+  return Number.isFinite(ms) && ms > 0 &&
+    (state.durationMin === null || ms >= state.durationMin * 60000) &&
+    (state.durationMax === null || ms <= state.durationMax * 60000);
 }
 
 function matchesCatalogFilter(album) {
@@ -2001,23 +1627,7 @@ function matchesArtistFilter(album) {
   return album.artists.some(a => norm(a) === wanted);
 }
 
-// V0.41 — OR ("any") ou AND ("all") sobre os gêneros selecionados.
-// Sem gênero identificado (none / pending / error): depende de includeUnknownGenres.
-function matchesGenreFilter(album) {
-  if (!genreActive()) return true;
-
-  const info = genreInfo(album);
-
-  if (info.state !== "found") return state.includeUnknownGenres === true;
-
-  const have = new Set(info.tags.map(t => t.key));
-
-  return state.genreMatch === "all"
-    ? state.genres.every(g => have.has(g))
-    : state.genres.some(g => have.has(g));
-}
-
-function applyFilters({ skipDuration = false, skipGenre = false } = {}) {
+function applyFilters({ skipDuration = false } = {}) {
   return currentPool().filter(
     album =>
       (skipDuration || matchesDurationFilter(album)) &&
@@ -2026,23 +1636,14 @@ function applyFilters({ skipDuration = false, skipGenre = false } = {}) {
       matchesRatingFilter(album) &&
       matchesTimeFilter(album) &&
       matchesScrobblesFilter(album) &&
-      matchesArtistFilter(album) &&
-      (skipGenre || matchesGenreFilter(album))
+      matchesArtistFilter(album)
   );
 }
-
-// V0.41 — álbuns que passam em tudo, exceto duração e gênero
-// (é sobre eles que a lista de gêneros e a carga de tags trabalham)
-const genrePool = () => applyFilters({ skipDuration: true, skipGenre: true });
-
 
 // ============================================================
 // ESTATÍSTICAS
 // ============================================================
 
-const countDurations = () => currentPool().filter(a => a.durationMs > 0).length;
-const countBySource = source => currentPool().filter(a => a.durationSource === source).length;
-const countCatalogued = () => spotifyLibrary.filter(a => a.catalogued).length;
 
 function unitLabel(n, unit) {
   const one = { days: "dia", weeks: "semana", months: "mês", years: "ano" }[unit];
@@ -2064,158 +1665,141 @@ function describeTime() {
 // VISUAL
 // ============================================================
 
-document.getElementById("roleta-v04-visual-beta-style")?.remove();
+document.getElementById("ntn-experimental-roulette-style")?.remove();
 
 const style = document.createElement("style");
 
-style.id = "roleta-v04-visual-beta-style";
+style.id = "ntn-experimental-roulette-style";
 
 style.textContent = `
-.roleta-v04 {
- --nt-bg:#191d23; --nt-surface:#22272e; --nt-surface-2:#292f38;
- --nt-line:#383f48; --nt-ink:#e9edf0; --nt-muted:#a0aab5;
- --nt-accent:#8ca9c7; --nt-accent-bg:#2a3949;
+.ntn-experiment-roulette {
+ --nt-bg:var(--ntn-ui-bg); --nt-surface:var(--ntn-ui-surface); --nt-surface-2:var(--ntn-ui-raised);
+ --nt-line:var(--ntn-ui-border); --nt-ink:var(--ntn-ui-text); --nt-muted:var(--ntn-ui-muted);
+ --nt-accent:var(--ntn-ui-accent); --nt-accent-bg:var(--ntn-ui-selected);
  display:flex; flex-direction:column; gap:15px; width:100%; max-width:990px;
  min-width:0; margin:0 auto; padding:24px 26px 34px; background:var(--nt-bg);
  color:var(--nt-ink); border:1px solid var(--nt-line); border-radius:10px;
  font-family:var(--font-interface),system-ui,sans-serif; font-size:14px; line-height:1.5;
 }
-.roleta-v04,.roleta-v04 * {box-sizing:border-box}
-.roleta-v04 > * {min-width:0;max-width:100%}
-.roleta-v04 button,.roleta-v04 input,.roleta-v04 select {font:inherit;box-shadow:none!important}
-.roleta-v04 button:focus-visible,.roleta-v04 input:focus-visible,.roleta-v04 select:focus-visible,.roleta-v04 summary:focus-visible {outline:2px solid var(--nt-accent);outline-offset:2px}
-.roleta-hero {padding:8px 2px 14px;border-bottom:1px solid var(--nt-line)}
-.roleta-eyebrow {font-size:10px;letter-spacing:.19em;font-weight:750;color:var(--nt-accent)}
-.roleta-hero-title {font-size:clamp(25px,4vw,35px);font-weight:750;letter-spacing:-.045em;line-height:1.16;margin:9px 0 7px}
-.roleta-hero-subtitle {font-size:12px;color:var(--nt-muted);line-height:1.65}
-.roleta-panel {padding:19px;border:1px solid var(--nt-line);border-radius:7px;background:var(--nt-surface);min-width:0}
-.roleta-section-title {margin-bottom:13px}
-.roleta-section-title-main {font-size:16px;font-weight:750;letter-spacing:-.02em}
-.roleta-section-title-sub {font-size:12px;color:var(--nt-muted);margin-top:4px}
-.roleta-modes {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:9px;margin-bottom:16px}
-.roleta-modes .roleta-mode {display:flex;flex-direction:column;align-items:flex-start;gap:3px;min-width:0;min-height:65px;padding:11px 13px;text-align:left;background:var(--nt-bg)!important;border:1px solid var(--nt-line)!important;border-radius:5px!important;color:var(--nt-ink)!important;cursor:pointer}
-.roleta-modes .roleta-mode.active {background:var(--nt-accent-bg)!important;border-color:var(--nt-accent)!important}
-.roleta-mode-name {font-size:13px;font-weight:750}
-.roleta-mode-desc {font-size:11px;color:var(--nt-muted);line-height:1.4}
+.ntn-experiment-roulette,.ntn-experiment-roulette * {box-sizing:border-box}
+.ntn-experiment-roulette > * {min-width:0;max-width:100%}
+.ntn-experiment-roulette button,.ntn-experiment-roulette input,.ntn-experiment-roulette select {font:inherit;box-shadow:none!important}
+.ntn-experiment-roulette button:focus-visible,.ntn-experiment-roulette input:focus-visible,.ntn-experiment-roulette select:focus-visible,.ntn-experiment-roulette summary:focus-visible {outline:2px solid var(--nt-accent);outline-offset:2px}
+:where(.ntn-experiment-roulette.ntn-visual-beta) .roleta-hero {padding:8px 2px 14px;border-bottom:1px solid var(--nt-line)}
+:where(.ntn-experiment-roulette.ntn-visual-beta) .roleta-eyebrow {font-size:10px;letter-spacing:.19em;font-weight:750;color:var(--nt-accent)}
+:where(.ntn-experiment-roulette.ntn-visual-beta) .roleta-hero-title {font-size:clamp(25px,4vw,35px);font-weight:750;letter-spacing:-.045em;line-height:1.16;margin:9px 0 7px}
+:where(.ntn-experiment-roulette.ntn-visual-beta) .roleta-hero-subtitle {font-size:12px;color:var(--nt-muted);line-height:1.65}
+:where(.ntn-experiment-roulette.ntn-visual-beta) .roleta-panel {padding:19px;border:1px solid var(--nt-line);border-radius:7px;background:var(--nt-surface);min-width:0}
+:where(.ntn-experiment-roulette.ntn-visual-beta) .roleta-section-title {margin-bottom:13px}
+:where(.ntn-experiment-roulette.ntn-visual-beta) .roleta-section-title-main {font-size:16px;font-weight:750;letter-spacing:-.02em}
+:where(.ntn-experiment-roulette.ntn-visual-beta) .roleta-section-title-sub {font-size:12px;color:var(--nt-muted);margin-top:4px}
+:where(.ntn-experiment-roulette.ntn-visual-beta) .roleta-modes {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:9px;margin-bottom:16px}
+:where(.ntn-experiment-roulette.ntn-visual-beta) .roleta-modes .roleta-mode {display:flex;flex-direction:column;align-items:flex-start;gap:3px;min-width:0;min-height:65px;padding:11px 13px;text-align:left;background:var(--nt-bg)!important;border:1px solid var(--nt-line)!important;border-radius:5px!important;color:var(--nt-ink)!important;cursor:pointer}
+:where(.ntn-experiment-roulette.ntn-visual-beta) .roleta-modes .roleta-mode.active {background:var(--nt-accent-bg)!important;border-color:var(--nt-accent)!important}
+:where(.ntn-experiment-roulette.ntn-visual-beta) .roleta-mode-name {font-size:13px;font-weight:750}
+:where(.ntn-experiment-roulette.ntn-visual-beta) .roleta-mode-desc {font-size:11px;color:var(--nt-muted);line-height:1.4}
 /* Beta 3.1: Obsidian Mobile pode impor white-space:nowrap aos botoes. */
-.roleta-modes .roleta-mode {width:100%;max-width:100%;height:auto;box-sizing:border-box;white-space:normal!important;overflow-wrap:anywhere;word-break:normal}
-.roleta-modes .roleta-mode .roleta-mode-name,
-.roleta-modes .roleta-mode .roleta-mode-desc {display:block;width:100%;max-width:100%;min-width:0;white-space:normal!important;overflow-wrap:anywhere;word-break:normal;text-overflow:clip;}
+:where(.ntn-experiment-roulette.ntn-visual-beta) .roleta-modes .roleta-mode {width:100%;max-width:100%;height:auto;box-sizing:border-box;white-space:normal!important;overflow-wrap:anywhere;word-break:normal}
+:where(.ntn-experiment-roulette) .roleta-modes .roleta-mode .roleta-mode-name,
+:where(.ntn-experiment-roulette.ntn-visual-beta) .roleta-modes .roleta-mode .roleta-mode-desc {display:block;width:100%;max-width:100%;min-width:0;white-space:normal!important;overflow-wrap:anywhere;word-break:normal;text-overflow:clip;}
 
-.roleta-controls {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
-.roleta-control {display:flex;flex-direction:column;gap:5px;min-width:0}
-.roleta-control label {font-size:10px;letter-spacing:.06em;font-weight:700;color:var(--nt-muted)}
-.roleta-control select,.roleta-control input,.roleta-time-row select,.roleta-time-row input,.roleta-genre-options select,.roleta-genre-search {width:100%;min-width:0;min-height:37px;padding:8px 10px;background:var(--nt-bg)!important;color:var(--nt-ink)!important;border:1px solid var(--nt-line)!important;border-radius:5px!important;font-size:12px}
-.roleta-control select:focus,.roleta-control input:focus {border-color:var(--nt-accent)!important}
-.roleta-source {margin-top:12px;font-size:11px;color:var(--nt-muted)}
-.roleta-fold {margin-top:11px;border:1px solid var(--nt-line);border-radius:6px;background:var(--nt-bg);min-width:0;overflow:hidden}
-.roleta-fold > summary {display:flex;align-items:center;justify-content:space-between;gap:10px;padding:12px 14px;cursor:pointer;font-size:12px;font-weight:750;list-style:none}
-.roleta-fold > summary::-webkit-details-marker {display:none}
-.roleta-fold > summary::after {content:'⌄';color:var(--nt-muted);font-size:15px;margin-left:8px}
-.roleta-fold[open] > summary::after {transform:rotate(180deg)}
-.roleta-fold[open] > summary {border-bottom:1px solid var(--nt-line)}
-.roleta-fold-count {margin-left:auto;font-size:10px;color:var(--nt-muted);font-weight:500}
-.roleta-acervo,.roleta-genre-content {padding:14px;display:flex;flex-direction:column;gap:12px;min-width:0}
-.roleta-acervo > div + div {border-top:1px solid var(--nt-line);padding-top:12px}
-.roleta-group-head {display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}
-.roleta-switch {display:flex;align-items:center;gap:8px;font-size:12px;font-weight:650;cursor:pointer}
-.roleta-switch input {accent-color:var(--nt-accent);margin:0}
-.roleta-group-value {font-size:11px;font-weight:700;color:var(--nt-accent)}
-.roleta-group-value.is-off {color:var(--nt-muted)}
-.roleta-group-body {margin-top:10px}
-.roleta-group-body.is-off {opacity:.42;pointer-events:none}
-.roleta-rating-row {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:9px;min-width:0}
-.roleta-rating-field {display:flex;flex-direction:column;gap:5px;min-width:0}
-.roleta-rating-field label {font-size:11px;color:var(--nt-muted);font-weight:600}
-.roleta-rating-field input {width:100%;min-width:0;max-width:100%;box-sizing:border-box}
-.roleta-time-row {display:flex;gap:8px;flex-wrap:wrap}
-.roleta-time-row select {flex:1;min-width:130px}
-.roleta-time-row input {width:90px;flex:0 0 90px}
-.roleta-scrob-grid {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
-.roleta-hint {margin-top:7px;font-size:11px;color:var(--nt-muted);line-height:1.5}
-.roleta-genre-toolbar {display:flex;gap:7px;flex-wrap:wrap;align-items:center}
-.roleta-genre-toolbar button,.roleta-buttons button,.roleta-result-buttons button {padding:8px 12px!important;min-height:34px;background:transparent!important;color:var(--nt-muted)!important;border:1px solid var(--nt-line)!important;border-radius:5px!important;font-size:12px!important;font-weight:650;cursor:pointer}
-.roleta-genre-toolbar button:hover,.roleta-buttons button:hover,.roleta-result-buttons button:hover {color:var(--nt-ink)!important;border-color:var(--nt-accent)!important}
-.roleta-genre-toolbar button:disabled,.roleta-buttons button:disabled,.roleta-result-buttons button:disabled {opacity:.5;cursor:default}
-.roleta-genre-count-label {margin-left:auto;font-size:11px;color:var(--nt-accent)}
-.roleta-genre-status {font-size:11px;color:var(--nt-muted);overflow-wrap:anywhere}
-.roleta-genre-status.is-warn {color:#d7a1a1}
-.roleta-genre-advanced {border:1px solid var(--nt-line);border-radius:5px;padding:9px 11px}
-.roleta-genre-advanced summary {font-size:11px;color:var(--nt-muted);cursor:pointer}
-.roleta-genre-options {display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin-top:10px}
-.roleta-genre-options select {width:auto;max-width:100%}
-.roleta-genre-list {display:flex;flex-wrap:wrap;align-content:flex-start;gap:6px;max-height:190px;overflow-y:auto;padding:9px;border:1px solid var(--nt-line);border-radius:5px;background:var(--nt-surface)}
-.roleta-genre-chip {display:inline-flex;align-items:center;gap:5px;max-width:100%;padding:5px 9px!important;border:1px solid var(--nt-line)!important;border-radius:4px!important;background:var(--nt-bg)!important;color:var(--nt-ink)!important;font-size:11px!important;font-weight:650;cursor:pointer;overflow-wrap:anywhere}
-.roleta-genre-chip.is-selected {background:var(--nt-accent-bg)!important;border-color:var(--nt-accent)!important;color:#c4d8eb!important}
-.roleta-genre-count {font-size:10px;opacity:.7}
-.roleta-genre-empty {padding:7px;font-size:11px;color:var(--nt-muted)}
-.roleta-buttons {display:flex;gap:8px;flex-wrap:wrap;margin-top:15px}
-.roleta-buttons button:first-child {background:var(--nt-accent)!important;border-color:var(--nt-accent)!important;color:#101b25!important}
-.roleta-stats {display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:9px}
-.roleta-stat {padding:12px 14px;border:1px solid var(--nt-line);border-radius:6px;background:var(--nt-surface)}
-.roleta-stat-value {font-size:21px;font-weight:750;letter-spacing:-.035em}
-.roleta-stat-label {font-size:11px;color:var(--nt-muted);margin-top:4px}
-.roleta-result-empty {padding:19px;background:var(--nt-bg);border:1px dashed var(--nt-line);border-radius:5px;color:var(--nt-muted);font-size:12px}
-.roleta-result-card {display:flex;gap:17px;align-items:center}
-.roleta-cover {width:135px;height:135px;flex:0 0 135px;border-radius:5px;overflow:hidden;background:var(--nt-surface-2);display:flex;align-items:center;justify-content:center;color:var(--nt-muted);font-size:28px}
-.roleta-cover img {width:100%;height:100%;object-fit:cover;display:block}
-.roleta-result-body {min-width:0;flex:1}
-.roleta-result-eyebrow {font-size:10px;letter-spacing:.12em;text-transform:uppercase;color:var(--nt-accent);font-weight:750}
-.roleta-result-title {margin-top:5px;font-size:20px;font-weight:750;letter-spacing:-.03em;overflow-wrap:anywhere}
-.roleta-result-artist {font-size:12px;color:var(--nt-accent);margin-top:4px}
-.roleta-result-meta {display:flex;flex-wrap:wrap;gap:6px;margin-top:11px}
-.roleta-tag {padding:3px 7px;border:1px solid var(--nt-line);border-radius:4px;background:var(--nt-bg);color:var(--nt-muted);font-size:10px}
-.roleta-result-buttons {display:flex;gap:7px;flex-wrap:wrap;margin-top:13px}
-.roleta-loading {padding:12px 0;color:var(--nt-muted);font-size:12px}
-.roleta-error {padding:12px;border:1px solid #915d5d;border-radius:5px;color:#e4b1b1;font-size:12px}
+:where(.ntn-experiment-roulette.ntn-visual-beta) .roleta-controls {display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:var(--ntn-ui-space-3)}
+:where(.ntn-experiment-roulette.ntn-visual-beta) .roleta-control {display:flex;flex-direction:column;gap:5px;min-width:0}
+:where(.ntn-experiment-roulette.ntn-visual-beta) .roleta-control label {font-size:10px;letter-spacing:.06em;font-weight:700;color:var(--nt-muted)}
+:where(.ntn-experiment-roulette.ntn-visual-beta) .roleta-control select,:where(.ntn-experiment-roulette.ntn-visual-beta) .roleta-control input,:where(.ntn-experiment-roulette.ntn-visual-beta) .roleta-time-row select,:where(.ntn-experiment-roulette.ntn-visual-beta) .roleta-time-row input {width:100%;min-width:0;min-height:37px;padding:8px 10px;background:var(--nt-bg)!important;color:var(--nt-ink)!important;border:1px solid var(--nt-line)!important;border-radius:5px!important;font-size:12px}
+:where(.ntn-experiment-roulette.ntn-visual-beta) .roleta-control select:focus,:where(.ntn-experiment-roulette.ntn-visual-beta) .roleta-control input:focus {border-color:var(--nt-accent)!important}
+:where(.ntn-experiment-roulette.ntn-visual-beta) .roleta-source {margin-top:12px;font-size:11px;color:var(--nt-muted)}
+:where(.ntn-experiment-roulette.ntn-visual-beta) .roleta-fold {margin-top:11px;border:1px solid var(--nt-line);border-radius:6px;background:var(--nt-bg);min-width:0;overflow:hidden}
+:where(.ntn-experiment-roulette.ntn-visual-beta) .roleta-fold > summary {display:flex;align-items:center;justify-content:space-between;gap:10px;padding:12px 14px;cursor:pointer;font-size:12px;font-weight:750;list-style:none}
+:where(.ntn-experiment-roulette.ntn-visual-beta) .roleta-fold > summary::-webkit-details-marker {display:none}
+:where(.ntn-experiment-roulette.ntn-visual-beta) .roleta-fold > summary::after {content:'⌄';color:var(--nt-muted);font-size:15px;margin-left:8px}
+:where(.ntn-experiment-roulette.ntn-visual-beta) .roleta-fold[open] > summary::after {transform:rotate(180deg)}
+:where(.ntn-experiment-roulette.ntn-visual-beta) .roleta-fold[open] > summary {border-bottom:1px solid var(--nt-line)}
+:where(.ntn-experiment-roulette.ntn-visual-beta) .roleta-acervo {padding:14px;display:flex;flex-direction:column;gap:12px;min-width:0}
+:where(.ntn-experiment-roulette.ntn-visual-beta) .roleta-acervo > div + div {border-top:1px solid var(--nt-line);padding-top:12px}
+:where(.ntn-experiment-roulette.ntn-visual-beta) .roleta-group-head {display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}
+:where(.ntn-experiment-roulette.ntn-visual-beta) .roleta-switch {display:flex;align-items:center;gap:8px;font-size:12px;font-weight:650;cursor:pointer}
+:where(.ntn-experiment-roulette.ntn-visual-beta) .roleta-switch input {accent-color:var(--nt-accent);margin:0}
+:where(.ntn-experiment-roulette.ntn-visual-beta) .roleta-group-value {font-size:11px;font-weight:700;color:var(--nt-accent)}
+:where(.ntn-experiment-roulette.ntn-visual-beta) .roleta-group-value.is-off {color:var(--nt-muted)}
+:where(.ntn-experiment-roulette.ntn-visual-beta) .roleta-group-body {margin-top:10px}
+:where(.ntn-experiment-roulette.ntn-visual-beta) .roleta-group-body.is-off {opacity:.42;pointer-events:none}
+:where(.ntn-experiment-roulette.ntn-visual-beta) .roleta-rating-row {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:9px;min-width:0}
+:where(.ntn-experiment-roulette.ntn-visual-beta) .roleta-rating-field {display:flex;flex-direction:column;gap:5px;min-width:0}
+:where(.ntn-experiment-roulette.ntn-visual-beta) .roleta-rating-field label {font-size:11px;color:var(--nt-muted);font-weight:600}
+:where(.ntn-experiment-roulette.ntn-visual-beta) .roleta-rating-field input {width:100%;min-width:0;max-width:100%;box-sizing:border-box}
+:where(.ntn-experiment-roulette.ntn-visual-beta) .roleta-time-row {display:flex;gap:8px;flex-wrap:wrap}
+:where(.ntn-experiment-roulette.ntn-visual-beta) .roleta-time-row select {flex:1;min-width:130px}
+:where(.ntn-experiment-roulette.ntn-visual-beta) .roleta-time-row input {width:90px;flex:0 0 90px}
+:where(.ntn-experiment-roulette.ntn-visual-beta) .roleta-scrob-grid {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+:where(.ntn-experiment-roulette.ntn-visual-beta) .roleta-hint {margin-top:7px;font-size:11px;color:var(--nt-muted);line-height:1.5}
+:where(.ntn-experiment-roulette.ntn-visual-beta) .roleta-buttons button,:where(.ntn-experiment-roulette.ntn-visual-beta) .roleta-result-buttons button {padding:8px 12px!important;min-height:34px;background:transparent!important;color:var(--nt-muted)!important;border:1px solid var(--nt-line)!important;border-radius:5px!important;font-size:12px!important;font-weight:650;cursor:pointer}
+:where(.ntn-experiment-roulette.ntn-visual-beta) .roleta-buttons button:hover,:where(.ntn-experiment-roulette.ntn-visual-beta) .roleta-result-buttons button:hover {color:var(--nt-ink)!important;border-color:var(--nt-accent)!important}
+:where(.ntn-experiment-roulette.ntn-visual-beta) .roleta-buttons button:disabled,:where(.ntn-experiment-roulette.ntn-visual-beta) .roleta-result-buttons button:disabled {opacity:.5;cursor:default}
+:where(.ntn-experiment-roulette.ntn-visual-beta) .roleta-buttons {display:flex;gap:8px;flex-wrap:wrap;margin-top:15px}
+:where(.ntn-experiment-roulette.ntn-visual-beta) .roleta-buttons button:first-child {background:var(--nt-accent)!important;border-color:var(--nt-accent)!important;color:var(--ntn-ui-text)!important}
+:where(.ntn-experiment-roulette.ntn-visual-beta) .roleta-stats {display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:9px}
+:where(.ntn-experiment-roulette.ntn-visual-beta) .roleta-stat {padding:12px 14px;border:1px solid var(--nt-line);border-radius:6px;background:var(--nt-surface)}
+:where(.ntn-experiment-roulette.ntn-visual-beta) .roleta-stat-value {font-size:21px;font-weight:750;letter-spacing:-.035em}
+:where(.ntn-experiment-roulette.ntn-visual-beta) .roleta-stat-label {font-size:11px;color:var(--nt-muted);margin-top:4px}
+:where(.ntn-experiment-roulette.ntn-visual-beta) .roleta-result-empty {padding:19px;background:var(--nt-bg);border:1px dashed var(--nt-line);border-radius:5px;color:var(--nt-muted);font-size:12px}
+:where(.ntn-experiment-roulette.ntn-visual-beta) .roleta-result-card {display:flex;gap:17px;align-items:center}
+:where(.ntn-experiment-roulette.ntn-visual-beta) .roleta-cover {width:135px;height:135px;flex:0 0 135px;border-radius:5px;overflow:hidden;background:var(--nt-surface-2);display:flex;align-items:center;justify-content:center;color:var(--nt-muted);font-size:28px}
+:where(.ntn-experiment-roulette.ntn-visual-beta) .roleta-cover img {width:100%;height:100%;object-fit:cover;display:block}
+:where(.ntn-experiment-roulette.ntn-visual-beta) .roleta-result-body {min-width:0;flex:1}
+:where(.ntn-experiment-roulette.ntn-visual-beta) .roleta-result-eyebrow {font-size:10px;letter-spacing:.12em;text-transform:uppercase;color:var(--nt-accent);font-weight:750}
+:where(.ntn-experiment-roulette.ntn-visual-beta) .roleta-result-title {margin-top:5px;font-size:20px;font-weight:750;letter-spacing:-.03em;overflow-wrap:anywhere}
+:where(.ntn-experiment-roulette.ntn-visual-beta) .roleta-result-artist {font-size:12px;color:var(--nt-accent);margin-top:4px}
+:where(.ntn-experiment-roulette.ntn-visual-beta) .roleta-result-meta {display:flex;flex-wrap:wrap;gap:6px;margin-top:11px}
+:where(.ntn-experiment-roulette.ntn-visual-beta) .roleta-tag {padding:3px 7px;border:1px solid var(--nt-line);border-radius:4px;background:var(--nt-bg);color:var(--nt-muted);font-size:10px}
+:where(.ntn-experiment-roulette.ntn-visual-beta) .roleta-result-buttons {display:flex;gap:7px;flex-wrap:wrap;margin-top:13px}
+:where(.ntn-experiment-roulette.ntn-visual-beta) .roleta-loading {padding:12px 0;color:var(--nt-muted);font-size:12px}
+:where(.ntn-experiment-roulette.ntn-visual-beta) .roleta-error {padding:12px;border:1px solid var(--ntn-ui-error);border-radius:5px;color:var(--ntn-ui-error);font-size:12px}
 @media(max-width:600px){
- .roleta-v04 {padding:17px 14px 24px}
- .roleta-panel {padding:14px}
- .roleta-modes {grid-template-columns:repeat(2,minmax(0,1fr))}
- .roleta-mode-desc {font-size:10px}
- .roleta-stats {grid-template-columns:repeat(2,minmax(0,1fr))}
- .roleta-result-card {flex-direction:column;align-items:stretch}
- .roleta-cover {width:125px;height:125px;flex-basis:125px}
- .roleta-genre-count-label {margin-left:0}
+.ntn-experiment-roulette {padding:17px 14px 24px}
+:where(.ntn-experiment-roulette.ntn-visual-beta) .roleta-panel {padding:14px}
+:where(.ntn-experiment-roulette.ntn-visual-beta) .roleta-modes {grid-template-columns:repeat(2,minmax(0,1fr))}
+:where(.ntn-experiment-roulette.ntn-visual-beta) .roleta-mode-desc {font-size:10px}
+:where(.ntn-experiment-roulette.ntn-visual-beta) .roleta-stats {grid-template-columns:repeat(2,minmax(0,1fr))}
+:where(.ntn-experiment-roulette.ntn-visual-beta) .roleta-result-card {flex-direction:column;align-items:stretch}
+:where(.ntn-experiment-roulette.ntn-visual-beta) .roleta-cover {width:125px;height:125px;flex-basis:125px}
 }
-@media(max-width:380px){.roleta-controls{grid-template-columns:1fr}}
+@container(max-width:600px){
+:where(.ntn-experiment-roulette.ntn-visual-beta) .roleta-panel {padding:14px}
+:where(.ntn-experiment-roulette.ntn-visual-beta) .roleta-modes {grid-template-columns:repeat(2,minmax(0,1fr))}
+:where(.ntn-experiment-roulette.ntn-visual-beta) .roleta-mode-desc {font-size:10px}
+:where(.ntn-experiment-roulette.ntn-visual-beta) .roleta-stats {grid-template-columns:repeat(2,minmax(0,1fr))}
+:where(.ntn-experiment-roulette.ntn-visual-beta) .roleta-result-card {flex-direction:column;align-items:stretch}
+:where(.ntn-experiment-roulette.ntn-visual-beta) .roleta-cover {width:125px;height:125px;flex-basis:125px}
+}
 `;
 
 style.textContent += `
-/* V1.2 Beta 3 — navegação em duas etapas e painel adaptativo */
-.roleta-beta-adaptive-status{font-size:12px;color:var(--nt-muted);padding:8px 10px;border:1px solid var(--nt-line);border-radius:6px}
-.roleta-v04.roleta-beta-play {max-width:1100px;width:100%;min-height:72vh}
-.roleta-beta-play .roleta-controls-panel,.roleta-beta-play .roleta-stats,.roleta-beta-play .roleta-hero {display:none!important}
-.roleta-beta-config .roleta-result-panel {display:none!important}
-.roleta-beta-play .roleta-result-panel {flex:1;display:flex;flex-direction:column;gap:16px}
-.roleta-beta-play .roleta-result-panel > .roleta-section-title {display:none}
-.roleta-beta-play .roleta-result-card {align-items:center;gap:25px}
-.roleta-beta-play .roleta-cover {width:min(29vw,310px);height:min(29vw,310px);flex:0 0 min(29vw,310px)}
-.roleta-beta-play .roleta-result-title {font-size:clamp(23px,3vw,35px)}
-.roleta-beta-toolbar {display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap}
-.roleta-beta-toolbar-title {font-size:19px;font-weight:750}
-.roleta-beta-toolbar button,.roleta-beta-actions button,.roleta-beta-feedback button {background:transparent!important;color:var(--nt-ink)!important;border:1px solid var(--nt-line)!important;border-radius:6px!important;padding:9px 12px!important;cursor:pointer;font-size:12px!important}
-.roleta-beta-toolbar button:hover,.roleta-beta-actions button:hover,.roleta-beta-feedback button:hover {border-color:var(--nt-accent)!important}
-.roleta-beta-actions {display:flex;gap:9px;flex-wrap:wrap}
-.roleta-beta-actions .roleta-beta-primary {background:var(--nt-accent)!important;color:#101b25!important;border-color:var(--nt-accent)!important;font-weight:750}
-.roleta-beta-actions button:disabled {opacity:.45;cursor:default}
-.roleta-beta-feedback,.roleta-beta-history {border:1px solid var(--nt-line);border-radius:7px;padding:13px;background:var(--nt-bg)}
-.roleta-beta-feedback summary,.roleta-beta-history summary {cursor:pointer;font-size:13px;font-weight:700}
-.roleta-beta-feedback-body {display:flex;flex-wrap:wrap;gap:8px;margin-top:12px}
-.roleta-beta-feedback-note {color:var(--nt-muted);font-size:11px;margin-top:10px}
-.roleta-beta-history-list {display:flex;flex-direction:column;gap:8px;margin-top:12px}
-.roleta-beta-history-item {display:flex;justify-content:space-between;align-items:center;gap:10px;padding:8px;border:1px solid var(--nt-line);border-radius:5px}
-.roleta-beta-history-item span {font-size:12px;overflow-wrap:anywhere}
-.roleta-beta-history-item button {background:transparent!important;border:1px solid var(--nt-line)!important;border-radius:4px!important;color:var(--nt-ink)!important;padding:5px 8px!important;cursor:pointer;font-size:11px!important}
-.roleta-beta-session-note {font-size:11px;color:var(--nt-muted)}
-@media(max-width:650px){.roleta-beta-play .roleta-result-card {flex-direction:column;align-items:stretch}.roleta-beta-play .roleta-cover {width:min(75vw,280px);height:min(75vw,280px);flex:0 0 auto}.roleta-beta-actions button {flex:1}}
+/* Resultado e histórico da sessão */
+.ntn-experiment-roulette.ntn-visual-beta.roleta-session-play .roleta-controls-panel,.ntn-experiment-roulette.ntn-visual-beta.roleta-session-play .roleta-stats,.ntn-experiment-roulette.ntn-visual-beta.roleta-session-play .roleta-hero {display:none!important}
+.ntn-experiment-roulette.ntn-visual-beta.roleta-session-config .roleta-result-panel {display:none!important}
+.ntn-experiment-roulette.ntn-visual-beta.roleta-session-play .roleta-result-panel {display:flex;flex-direction:column;gap:16px}
+.ntn-experiment-roulette.ntn-visual-beta.roleta-session-play .roleta-result-card {align-items:center;gap:25px}
+.ntn-experiment-roulette.ntn-visual-beta.roleta-session-play .roleta-cover {width:min(29vw,310px);height:min(29vw,310px);flex:0 0 min(29vw,310px)}
+.ntn-experiment-roulette.ntn-visual-beta.roleta-session-play .roleta-result-title {font-size:clamp(23px,3vw,35px)}
+.ntn-experiment-roulette.ntn-visual-beta .roleta-session-toolbar {display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap}
+.ntn-experiment-roulette.ntn-visual-beta .roleta-session-toolbar-title {font-size:19px;font-weight:750}
+.ntn-experiment-roulette.ntn-visual-beta .roleta-session-toolbar button,.ntn-experiment-roulette.ntn-visual-beta .roleta-session-actions button {background:transparent!important;color:var(--nt-ink)!important;border:1px solid var(--nt-line)!important;border-radius:6px!important;padding:9px 12px!important;cursor:pointer;font-size:12px!important}
+.ntn-experiment-roulette.ntn-visual-beta .roleta-session-toolbar button:hover,.ntn-experiment-roulette.ntn-visual-beta .roleta-session-actions button:hover {border-color:var(--nt-accent)!important}
+.ntn-experiment-roulette.ntn-visual-beta .roleta-session-actions {display:flex;gap:9px;flex-wrap:wrap}
+.ntn-experiment-roulette.ntn-visual-beta .roleta-session-actions .roleta-session-primary {background:var(--nt-accent)!important;color:var(--ntn-ui-text)!important;border-color:var(--nt-accent)!important;font-weight:750}
+.ntn-experiment-roulette.ntn-visual-beta .roleta-session-actions button:disabled {opacity:.45;cursor:default}
+.ntn-experiment-roulette.ntn-visual-beta .roleta-session-history {border:1px solid var(--nt-line);border-radius:7px;padding:13px;background:var(--nt-bg)}
+.ntn-experiment-roulette.ntn-visual-beta .roleta-session-history summary {cursor:pointer;font-size:13px;font-weight:700}
+.ntn-experiment-roulette.ntn-visual-beta .roleta-session-history-list {display:flex;flex-direction:column;gap:8px;margin-top:12px}
+.ntn-experiment-roulette.ntn-visual-beta .roleta-session-history-item {display:flex;justify-content:space-between;align-items:center;gap:10px;padding:8px;border:1px solid var(--nt-line);border-radius:5px}
+.ntn-experiment-roulette.ntn-visual-beta .roleta-session-history-item span {font-size:12px;overflow-wrap:anywhere}
+.ntn-experiment-roulette.ntn-visual-beta .roleta-session-history-item button {background:transparent!important;border:1px solid var(--nt-line)!important;border-radius:4px!important;color:var(--nt-ink)!important;padding:5px 8px!important;cursor:pointer;font-size:11px!important}
+@media(max-width:650px){.ntn-experiment-roulette.ntn-visual-beta.roleta-session-play .roleta-result-card {flex-direction:column;align-items:stretch}.ntn-experiment-roulette.ntn-visual-beta.roleta-session-play .roleta-cover {width:min(75vw,280px);height:min(75vw,280px);flex:0 0 auto}.ntn-experiment-roulette.ntn-visual-beta .roleta-session-actions button {flex:1}}
+@container(max-width:650px){.ntn-experiment-roulette.ntn-visual-beta.roleta-session-play .roleta-result-card {flex-direction:column;align-items:stretch}.ntn-experiment-roulette.ntn-visual-beta.roleta-session-play .roleta-cover {width:min(75vw,280px);height:min(75vw,280px);flex:0 0 auto}.ntn-experiment-roulette.ntn-visual-beta .roleta-session-actions button {flex:1}}
 
 /* NTN VISUAL — START */
-.roleta-v04.ntn-visual-beta {
- --ntn-ui-bg:#191d23; --ntn-ui-surface:#22272e; --ntn-ui-raised:#292f38;
- --ntn-ui-border:#3b4652; --ntn-ui-text:#e9edf0; --ntn-ui-muted:#a6b2bf;
- --ntn-ui-accent:#9bb6ce; --ntn-ui-selected:#2c3b4a;
- --ntn-ui-success:#8fc5ad; --ntn-ui-warning:#d9bb82; --ntn-ui-error:#e3a0a0;
+.ntn-experiment-roulette.ntn-visual-beta {
  --ntn-ui-radius:8px; --ntn-ui-control:38px;
  --ntn-ui-space-1:4px; --ntn-ui-space-2:8px; --ntn-ui-space-3:12px; --ntn-ui-space-4:16px; --ntn-ui-space-5:24px;
  --nt-bg:var(--ntn-ui-bg); --nt-surface:var(--ntn-ui-surface); --nt-surface-2:var(--ntn-ui-raised);
@@ -2226,42 +1810,56 @@ style.textContent += `
  --nr-bg:var(--ntn-ui-bg); --nr-panel:var(--ntn-ui-surface); --nr-border:var(--ntn-ui-border); --nr-accent:var(--ntn-ui-accent); --nr-muted:var(--ntn-ui-muted);
  width:100%; max-width:1100px!important; min-width:0; margin:0 auto;
  color:var(--ntn-ui-text); font-family:var(--font-interface),system-ui,sans-serif;
- font-size:14px; line-height:1.55; color-scheme:dark;
+ font-size:14px; line-height:1.55;
 }
-.roleta-v04.ntn-visual-beta, .roleta-v04.ntn-visual-beta * {box-sizing:border-box;}
-.roleta-v04.ntn-visual-beta > * {min-width:0;}
-.roleta-v04.ntn-visual-beta button {min-height:var(--ntn-ui-control)!important; max-width:100%; height:auto; white-space:normal!important; overflow-wrap:anywhere;
+.ntn-experiment-roulette.ntn-visual-beta, .ntn-experiment-roulette.ntn-visual-beta * {box-sizing:border-box;}
+.ntn-experiment-roulette.ntn-visual-beta > * {min-width:0;}
+.ntn-experiment-roulette.ntn-visual-beta button {min-height:var(--ntn-ui-control)!important; max-width:100%; height:auto; white-space:normal!important; overflow-wrap:anywhere;
  font-family:inherit; font-size:12px!important; font-weight:600; line-height:1.35; padding:8px 12px!important;
  border-radius:6px!important; border:1px solid var(--ntn-ui-border)!important;
  background:var(--ntn-ui-surface)!important; color:var(--ntn-ui-text)!important; box-shadow:none!important;
  touch-action:manipulation;}
-.roleta-v04.ntn-visual-beta button:hover:not(:disabled) {border-color:var(--ntn-ui-accent)!important;}
-.roleta-v04.ntn-visual-beta .roleta-beta-primary, .roleta-v04.ntn-visual-beta button.active, .roleta-v04.ntn-visual-beta button.is-active {background:var(--ntn-ui-selected)!important; border-color:var(--ntn-ui-accent)!important; color:var(--ntn-ui-text)!important;}
-.roleta-v04.ntn-visual-beta button:disabled {opacity:.5; cursor:default;}
-.roleta-v04.ntn-visual-beta :is(button,input,select,textarea,a,summary):focus-visible {outline:2px solid var(--ntn-ui-accent); outline-offset:3px;}
-.roleta-v04.ntn-visual-beta :is(input:not([type=checkbox]):not([type=radio]):not([type=range]),select,textarea) {
+.ntn-experiment-roulette.ntn-visual-beta button:hover:not(:disabled) {border-color:var(--ntn-ui-accent)!important;}
+.ntn-experiment-roulette.ntn-visual-beta .roleta-session-primary, .ntn-experiment-roulette.ntn-visual-beta button.active, .ntn-experiment-roulette.ntn-visual-beta button.is-active {background:var(--ntn-ui-selected)!important; border-color:var(--ntn-ui-accent)!important; color:var(--ntn-ui-text)!important;}
+.ntn-experiment-roulette.ntn-visual-beta button:disabled {opacity:.5; cursor:default;}
+.ntn-experiment-roulette.ntn-visual-beta :is(button,input,select,textarea,a,summary):focus-visible {outline:2px solid var(--ntn-ui-accent); outline-offset:3px;}
+.ntn-experiment-roulette.ntn-visual-beta :is(input:not([type=checkbox]):not([type=radio]):not([type=range]),select,textarea) {
  min-height:var(--ntn-ui-control); min-width:0; max-width:100%; padding:8px 10px; border-radius:6px!important;
  background:var(--ntn-ui-bg)!important; color:var(--ntn-ui-text)!important; border:1px solid var(--ntn-ui-border)!important; font-family:inherit; font-size:12px;}
-.roleta-v04.ntn-visual-beta :is(input[type=checkbox],input[type=radio],input[type=range]) {accent-color:var(--ntn-ui-accent);}
-.roleta-v04.ntn-visual-beta .roleta-controls-panel,.roleta-v04.ntn-visual-beta .roleta-beta-feedback,.roleta-v04.ntn-visual-beta .roleta-beta-history {border-radius:var(--ntn-ui-radius)!important; border-color:var(--ntn-ui-border)!important;}
-.roleta-v04.ntn-visual-beta .roleta-title {font-size:clamp(25px,3.5vw,34px); line-height:1.18; letter-spacing:-.035em; font-weight:750; overflow-wrap:anywhere;}
-.roleta-v04.ntn-visual-beta :is(h2,h3) {line-height:1.3; overflow-wrap:anywhere;}
-.roleta-v04.ntn-visual-beta :is(summary,label) {overflow-wrap:anywhere;}
-.roleta-v04.ntn-visual-beta summary {min-height:32px; cursor:pointer;}
-.roleta-v04.ntn-visual-beta :is(table,pre) {max-width:100%;}
-.roleta-v04.ntn-visual-beta pre {white-space:pre-wrap; overflow-wrap:anywhere;}
-.roleta-v04.ntn-visual-beta :is(.stat-value,.mm-stat-value,.music-diary-stat-value) {font-variant-numeric:tabular-nums;}
+.ntn-experiment-roulette.ntn-visual-beta :is(input[type=checkbox],input[type=radio],input[type=range]) {accent-color:var(--ntn-ui-accent);}
+.ntn-experiment-roulette.ntn-visual-beta .roleta-controls-panel,.ntn-experiment-roulette.ntn-visual-beta .roleta-session-history {border-radius:var(--ntn-ui-radius)!important; border-color:var(--ntn-ui-border)!important;}
+.ntn-experiment-roulette.ntn-visual-beta .roleta-hero-title {font-size:clamp(25px,3.5vw,34px); line-height:1.18; letter-spacing:-.035em; font-weight:750; overflow-wrap:anywhere;}
+.ntn-experiment-roulette.ntn-visual-beta :is(h2,h3) {line-height:1.3; overflow-wrap:anywhere;}
+.ntn-experiment-roulette.ntn-visual-beta :is(summary,label) {overflow-wrap:anywhere;}
+.ntn-experiment-roulette.ntn-visual-beta summary {min-height:32px; cursor:pointer;}
+.ntn-experiment-roulette.ntn-visual-beta .roleta-stat-value {font-variant-numeric:tabular-nums;}
 @media (max-width:650px) {
- .roleta-v04.ntn-visual-beta {padding:16px 12px 24px!important;}
- .roleta-v04.ntn-visual-beta button {min-height:44px!important;}
- .roleta-v04.ntn-visual-beta :is(input:not([type=checkbox]):not([type=radio]):not([type=range]),select) {min-height:42px;}
+ .ntn-experiment-roulette.ntn-visual-beta {padding:16px 12px 24px!important;}
+ .ntn-experiment-roulette.ntn-visual-beta button {min-height:44px!important;}
+ .ntn-experiment-roulette.ntn-visual-beta :is(input:not([type=checkbox]):not([type=radio]):not([type=range]),select) {min-height:42px;}
+}
+@container (max-width:650px) {
+ .ntn-experiment-roulette.ntn-visual-beta button {min-height:44px!important;}
+ .ntn-experiment-roulette.ntn-visual-beta :is(input:not([type=checkbox]):not([type=radio]):not([type=range]),select) {min-height:42px;}
 }
 @media (prefers-reduced-motion:reduce) {
- .roleta-v04.ntn-visual-beta *, .roleta-v04.ntn-visual-beta *::before, .roleta-v04.ntn-visual-beta *::after {animation-duration:.01ms!important; animation-iteration-count:1!important; transition-duration:.01ms!important; scroll-behavior:auto!important;}
+ .ntn-experiment-roulette.ntn-visual-beta *, .ntn-experiment-roulette.ntn-visual-beta *::before, .ntn-experiment-roulette.ntn-visual-beta *::after {animation-duration:.01ms!important; animation-iteration-count:1!important; transition-duration:.01ms!important; scroll-behavior:auto!important;}
 }
-.roleta-v04.ntn-visual-beta.roleta-beta-play {max-width:1100px}.roleta-v04.ntn-visual-beta .roleta-beta-actions,.roleta-v04.ntn-visual-beta .roleta-beta-feedback-body {gap:8px}.roleta-v04.ntn-visual-beta .roleta-beta-history-item {border-radius:6px}.roleta-v04.ntn-visual-beta .roleta-beta-history-item span {min-width:0}.roleta-v04.ntn-visual-beta .roleta-result-body {min-width:0}
-@media(max-width:650px) { .roleta-v04.ntn-visual-beta :is(.mc-grid,.mm-diagnostics) {grid-template-columns:repeat(2,minmax(0,1fr));} .roleta-v04.ntn-visual-beta .mc-shell {padding:16px 12px;} }
-@media(max-width:420px) { .roleta-v04.ntn-visual-beta :is(.mc-grid,.mm-diagnostics) {grid-template-columns:1fr;} }
+.ntn-experiment-roulette.ntn-visual-beta .roleta-session-actions {gap:8px}.ntn-experiment-roulette.ntn-visual-beta .roleta-session-history-item {border-radius:6px}.ntn-experiment-roulette.ntn-visual-beta .roleta-session-history-item span {min-width:0}.ntn-experiment-roulette.ntn-visual-beta .roleta-result-body {min-width:0}
+.ntn-experiment-roulette.ntn-visual-beta {container-type:inline-size;}
+.ntn-experiment-roulette.ntn-visual-beta .roleta-duration {margin-top:var(--ntn-ui-space-4);padding:var(--ntn-ui-space-3);border:1px solid var(--ntn-ui-border);border-radius:var(--ntn-ui-radius);background:var(--ntn-ui-bg);min-width:0;}
+.ntn-experiment-roulette.ntn-visual-beta .roleta-duration .roleta-group-body {margin-top:var(--ntn-ui-space-2);}
+.ntn-experiment-roulette.ntn-visual-beta .roleta-duration input:disabled {opacity:.5;cursor:default;}
+.ntn-experiment-roulette.ntn-visual-beta .roleta-duration .roleta-duration-error {color:var(--ntn-ui-error);}
+@container (max-width:650px) {
+  .ntn-experiment-roulette.ntn-visual-beta .roleta-duration input[type="number"] {min-height:42px;}
+}
+@container (max-width:420px) {
+  .ntn-experiment-roulette.ntn-visual-beta .roleta-controls {grid-template-columns:1fr;}
+}
+@container (max-width:320px) {
+  .ntn-experiment-roulette.ntn-visual-beta .roleta-duration .roleta-scrob-grid {grid-template-columns:1fr;}
+}
 /* NTN VISUAL — END */
 `;
 document.head.appendChild(style);
@@ -2275,7 +1873,8 @@ const root = dv.container;
 
 root.innerHTML = "";
 
-const wrapper = root.createDiv({ cls: "roleta-v04 ntn-visual-beta" });
+const wrapper = root.createDiv({ cls: "ntn-experiment-roulette ntn-visual-beta" });
+ntnAppearance.mount(wrapper);
 
 const hero = wrapper.createDiv({ cls: "roleta-hero" });
 
@@ -2304,7 +1903,7 @@ function renderModes() {
   modes.innerHTML = "";
   for (const option of [
     { id: "random", name: "Aleatório", desc: "Chances iguais para todos os candidatos" },
-    { id: "surprise", name: "Surpresa", desc: "Mais variedade de artistas e gêneros" }
+    { id: "surprise", name: "Surpresa", desc: "Mais variedade de artistas" }
   ]) {
     const button = modes.createEl("button", { cls: "roleta-mode" + (state.drawMode === option.id ? " active" : "") });
     button.createSpan({ cls: "roleta-mode-name", text: option.name });
@@ -2337,24 +1936,7 @@ function createSelect(label, options, value, onChange) {
   return select;
 }
 
-createSelect(
-  "Duração",
-  [
-    { label: "Qualquer duração", value: "any" },
-    { label: "Curto — até 30 min", value: "short" },
-    { label: "Médio — 31–55 min", value: "medium" },
-    { label: "Longo — 56–89 min", value: "long" },
-    { label: "Épico — 90+ min", value: "epic" }
-  ],
-  state.duration,
-  async value => {
-    state.duration = value;
-    saveState();
-    await refreshStats();
-  }
-);
-
-createSelect(
+const catalogSelect = createSelect(
   "Catálogo",
   [
     { label: "Qualquer", value: "any" },
@@ -2394,19 +1976,73 @@ let artistSelect = createSelect(
   }
 );
 
-const sourceLine = controlsPanel.createDiv({ cls: "roleta-source" });
+const duration = controlsPanel.createDiv({ cls: "roleta-duration" });
+const durationHead = duration.createDiv({ cls: "roleta-group-head" });
+const durationSwitch = durationHead.createEl("label", { cls: "roleta-switch" });
+const durationCheck = durationSwitch.createEl("input", { type: "checkbox" });
+durationSwitch.createSpan({ text: "Filtrar por duração" });
+const durationStatus = durationHead.createDiv({ cls: "roleta-group-value", attr: { role: "status" } });
+const durationBody = duration.createDiv({ cls: "roleta-group-body" });
+const durationLimits = durationBody.createDiv({ cls: "roleta-scrob-grid" });
+const durationInputs = [];
+const durationHintText = "Limites inclusivos. Deixe um campo vazio para não limitar. Com um limite preenchido, álbuns sem duração conhecida ficam de fora.";
+
+for (const [label, key, otherKey] of [
+  ["Mínima (min)", "durationMin", "durationMax"],
+  ["Máxima (min)", "durationMax", "durationMin"]
+]) {
+  const field = durationLimits.createEl("label", { cls: "roleta-control roleta-rating-field" });
+  field.createSpan({ text: label });
+  const input = field.createEl("input", { type: "number" });
+  input.min = "0";
+  input.step = "1";
+  input.placeholder = "Sem limite";
+  input.value = state[key] === null ? "" : String(state[key]);
+  durationInputs.push(input);
+  input.addEventListener("change", async () => {
+    if (!state.durationEnabled) return;
+    const value = input.validity?.badInput ? undefined : durationLimit(input.value);
+    const other = state[otherKey];
+    let error = "";
+    if (value === undefined) error = "Informe um número inteiro maior ou igual a zero.";
+    else if (value !== null && other !== null &&
+        (key === "durationMin" ? value > other : value < other)) {
+      error = "A duração mínima não pode ser maior que a máxima.";
+    }
+    if (!error) state[key] = value;
+    input.value = state[key] === null ? "" : String(state[key]);
+    paintDuration(error);
+    if (!error) {
+      saveState();
+      await refreshStats();
+    }
+  });
+}
+const durationHint = durationBody.createDiv({ cls: "roleta-hint", attr: { role: "status" } });
+
+function paintDuration(error = "") {
+  durationCheck.checked = state.durationEnabled;
+  durationStatus.textContent = state.durationEnabled ? "ativado" : "desativado";
+  durationStatus.classList.toggle("is-off", !state.durationEnabled);
+  for (const input of durationInputs) input.disabled = !state.durationEnabled;
+  durationHint.textContent = error || durationHintText;
+  durationHint.classList.toggle("roleta-duration-error", !!error);
+}
+
+durationCheck.addEventListener("change", async () => {
+  state.durationEnabled = durationCheck.checked;
+  paintDuration();
+  saveState();
+  await refreshStats();
+});
+paintDuration();
+
+const sourceLine = controlsPanel.createDiv({ cls: "roleta-source", attr: { role: "status" } });
 
 // Filtros do acervo: só existem no modo "Já catalogado"
 const acervoDetails = controlsPanel.createEl("details", { cls: "roleta-fold" });
 acervoDetails.createEl("summary", { text: "Filtros do acervo" });
 const acervoBox = acervoDetails.createDiv({ cls: "roleta-acervo" });
-
-// Filtro de gêneros (V0.41): vale em todos os modos
-const genreDetails = controlsPanel.createEl("details", { cls: "roleta-fold" });
-const genreSummary = genreDetails.createEl("summary", { text: "Gêneros musicais" });
-const genreSummaryCount = genreSummary.createSpan({ cls: "roleta-fold-count" });
-const genreBox = genreDetails.createDiv({ cls: "roleta-genre-content" });
-
 
 // ------------------------------------------------------------
 // FILTRO DE NOTA (intervalo 1–10) + TEMPO (cataloguedAt)
@@ -2649,262 +2285,6 @@ function renderAcervoFilters() {
 }
 
 // ------------------------------------------------------------
-// FILTRO DE GÊNEROS (V0.41)
-// ------------------------------------------------------------
-// O bloco é montado UMA vez por initialize(); depois só o texto de status
-// (paintGenreMeta) e a lista de chips (paintGenreList) são repintados —
-// assim o campo de busca não perde o foco a cada clique.
-
-function renderGenreFilters() {
-  genreBox.innerHTML = "";
-  genreUI = null;
-
-
-
-  genreBox.createDiv({
-    cls: "roleta-hint",
-    text:
-      "Restringe o sorteio a álbuns com os gêneros escolhidos, usando as tags do Last.fm. " +
-      "Se o álbum não tiver tags próprias, usa as do artista (aproximação). " +
-      "Vale em todos os modos e junto com os demais filtros."
-  });
-
-  const toolbar = genreBox.createDiv({ cls: "roleta-genre-toolbar" });
-
-  const loadBtn = toolbar.createEl("button", { text: "🏷️ Carregar gêneros" });
-  const refreshBtn = toolbar.createEl("button", { text: "↻ Atualizar metadados" });
-  const clearBtn = toolbar.createEl("button", { text: "✕ Limpar seleção" });
-  const countLabel = toolbar.createDiv({ cls: "roleta-genre-count-label" });
-
-  const status = genreBox.createDiv({ cls: "roleta-genre-status" });
-
-  const advanced = genreBox.createEl("details", { cls: "roleta-genre-advanced" });
-  advanced.createEl("summary", { text: "Opções de combinação" });
-  const options = advanced.createDiv({ cls: "roleta-genre-options" });
-
-  const matchSelect = options.createEl("select");
-
-  for (const [value, label] of [
-    ["any", "Qualquer gênero selecionado (OR)"],
-    ["all", "Todos os gêneros selecionados (AND)"]
-  ]) {
-    const o = matchSelect.createEl("option", { text: label, value });
-
-    if (state.genreMatch === value) o.selected = true;
-  }
-
-  const unknownSwitch = options.createEl("label", { cls: "roleta-switch" });
-  const unknownCheck = unknownSwitch.createEl("input", { type: "checkbox" });
-
-  unknownCheck.checked = state.includeUnknownGenres;
-  unknownSwitch.createSpan({ text: "Incluir álbuns sem gênero identificado" });
-
-  const search = genreBox.createEl("input", { type: "text", cls: "roleta-genre-search" });
-
-  search.placeholder = "Pesquisar gênero…";
-  search.value = genreSearch;
-
-  const list = genreBox.createDiv({ cls: "roleta-genre-list" });
-
-  genreUI = { loadBtn, refreshBtn, clearBtn, countLabel, status, matchSelect, unknownCheck, search, list };
-
-  loadBtn.addEventListener("click", async () => {
-    // durante uma carga, o mesmo botão vira "Parar"
-    if (genreBusy) {
-      cancelGenreLoad("Carregamento interrompido. O que já foi consultado ficou salvo.");
-      paintGenreMeta();
-      await refreshStats();
-
-      return;
-    }
-
-    await runGenreLoad(false);
-  });
-
-  refreshBtn.addEventListener("click", async () => {
-    if (genreBusy) return;
-
-    await runGenreLoad(true);
-  });
-
-  clearBtn.addEventListener("click", async () => {
-    state.genres = [];
-    saveState();
-    paintGenreMeta();
-    await refreshStats();
-  });
-
-  matchSelect.addEventListener("change", async () => {
-    state.genreMatch = matchSelect.value === "all" ? "all" : "any";
-    saveState();
-    await refreshStats();
-  });
-
-  unknownCheck.addEventListener("change", async () => {
-    state.includeUnknownGenres = unknownCheck.checked;
-    saveState();
-    await refreshStats();
-  });
-
-  search.addEventListener("input", () => {
-    genreSearch = search.value;
-    paintGenreList();
-  });
-
-  paintGenreMeta();
-  paintGenreList();
-}
-
-async function toggleGenre(key) {
-  const set = new Set(state.genres);
-
-  if (set.has(key)) set.delete(key);
-  else set.add(key);
-
-  state.genres = [...set];
-
-  saveState();
-  paintGenreMeta();
-
-  // refreshStats também repinta a lista de gêneros
-  await refreshStats();
-}
-
-// Carga manual (botões "Carregar gêneros" / "Atualizar metadados")
-async function runGenreLoad(force) {
-  if (!lastfmEnabled()) {
-    genreMessage = "⚠️ Last.fm não está configurado (CFG.lastfmKey).";
-    paintGenreMeta();
-
-    return;
-  }
-
-  const entries = genrePool();
-
-  if (!entries.length) {
-    genreMessage = "Não há álbuns no conjunto atual para consultar.";
-    paintGenreMeta();
-
-    return;
-  }
-
-  genreMessage = "";
-
-  const outcome = await loadGenres(entries, { force });
-
-  // se foi cancelada (Parar, troca de modo, nova carga), quem cancelou cuida da mensagem
-  if (!outcome.cancelled) genreMessage = describeGenreOutcome(outcome);
-
-  paintGenreMeta();
-  paintGenreList();
-
-  await refreshStats();
-}
-
-function paintGenreMeta() {
-  const ui = genreUI;
-
-  if (!ui || !ui.status.isConnected) return;
-
-  const n = state.genres.length;
-
-  genreSummaryCount.textContent = n ? `${n} selecionado${n === 1 ? "" : "s"}` : "Nenhum selecionado";
-  ui.countLabel.textContent = n
-    ? `${n} gênero${n === 1 ? "" : "s"} selecionado${n === 1 ? "" : "s"}`
-    : "nenhum gênero selecionado";
-
-  ui.clearBtn.disabled = n === 0;
-  ui.loadBtn.textContent = genreBusy ? "⏹ Parar" : "🏷️ Carregar gêneros";
-  ui.refreshBtn.disabled = genreBusy;
-
-  ui.matchSelect.value = state.genreMatch;
-  ui.unknownCheck.checked = state.includeUnknownGenres;
-
-  let text;
-
-  if (genreBusy && genreProgress) {
-    const p = genreProgress;
-
-    text = `⏳ Consultando o Last.fm: ${p.done}/${p.total}` +
-      (p.failed ? ` · ${p.failed} falha${p.failed === 1 ? "" : "s"}` : "");
-  } else if (genreMessage) {
-    text = genreMessage;
-  } else {
-    const cov = genreCoverage(genrePool());
-
-    text = `${cov.found} com gêneros · ${cov.none} sem tags úteis · ${cov.pending} ainda não consultados` +
-      (cov.error ? ` · ${cov.error} com falha` : "") +
-      ` (de ${cov.total} no conjunto atual).`;
-
-    if (!lastfmEnabled()) text += " Last.fm não configurado.";
-  }
-
-  ui.status.textContent = text;
-  ui.status.classList.toggle("is-warn", text.startsWith("⚠️"));
-}
-
-function paintGenreList() {
-  const ui = genreUI;
-
-  if (!ui || !ui.list.isConnected) return;
-
-  const list = ui.list;
-  const top = list.scrollTop;
-
-  const index = buildGenreIndex(genrePool());
-  const q = genreKey(genreSearch);
-  const selected = new Set(state.genres);
-
-  list.innerHTML = "";
-
-  const chip = g => {
-    const on = selected.has(g.key);
-    const el = list.createEl("button", { cls: "roleta-genre-chip" + (on ? " is-selected" : "") });
-
-    el.setAttribute("type", "button");
-    el.setAttribute("aria-pressed", String(on));
-    el.setAttribute("title", on ? "Clique para remover" : "Clique para selecionar");
-
-    el.createSpan({ text: g.label });
-    el.createSpan({ cls: "roleta-genre-count", text: String(g.count) });
-
-    el.addEventListener("click", () => toggleGenre(g.key));
-  };
-
-  // selecionados primeiro (sempre visíveis, mesmo sem álbuns no conjunto atual)
-  for (const key of state.genres) {
-    chip(index.get(key) || { key, label: genreLabel(key), count: 0 });
-  }
-
-  const rest = [...index.values()]
-    .filter(g => !selected.has(g.key) && (!q || g.key.includes(q) || genreKey(g.label).includes(q)))
-    .sort((a, b) => b.count - a.count || a.label.localeCompare(b.label, "pt-BR", { sensitivity: "base" }));
-
-  for (const g of rest.slice(0, CFG.genreListLimit)) chip(g);
-
-  if (rest.length > CFG.genreListLimit) {
-    list.createDiv({
-      cls: "roleta-genre-empty",
-      text: `Mostrando ${CFG.genreListLimit} de ${rest.length} gêneros — use a busca para refinar.`
-    });
-  }
-
-  if (!index.size && !state.genres.length) {
-    list.createDiv({
-      cls: "roleta-genre-empty",
-      text: lastfmEnabled()
-        ? "Nenhum gênero disponível ainda. Clique em “🏷️ Carregar gêneros” para consultar o Last.fm."
-        : "Nenhum gênero disponível: o Last.fm não está configurado."
-    });
-  } else if (q && !rest.length) {
-    list.createDiv({ cls: "roleta-genre-empty", text: "Nenhum gênero corresponde à busca." });
-  }
-
-  list.scrollTop = top;
-}
-
-
-// ------------------------------------------------------------
 // BOTÕES
 // ------------------------------------------------------------
 
@@ -2912,14 +2292,6 @@ const buttons = controlsPanel.createDiv({ cls: "roleta-buttons" });
 
 const drawButton = buttons.createEl("button", { text: "Sortear álbum" });
 const reloadButton = buttons.createEl("button", { text: "Atualizar biblioteca" });
-// A animação e os efeitos elaborados integram a interface da V1.1 definitiva.
-// Sem seletores de tipo, volume ou desativação da animação.
-const skipButton = buttons.createEl("button", { cls: "roleta-skip-button", text: "Pular animação" });
-skipButton.style.display = "none";
-let skipAnimation = false;
-let animationInProgress = false;
-skipButton.addEventListener("click", () => { skipAnimation = true; });
-
 
 // ------------------------------------------------------------
 // ESTATÍSTICAS / RESULTADO
@@ -2929,241 +2301,79 @@ const stats = wrapper.createDiv({ cls: "roleta-stats" });
 
 const resultPanel = wrapper.createDiv({ cls: "roleta-panel roleta-result-panel" });
 
-const resultTitle = resultPanel.createDiv({ cls: "roleta-section-title" });
-
-resultTitle.createDiv({ cls: "roleta-section-title-main", text: "Resultado" });
-resultTitle.createDiv({ cls: "roleta-section-title-sub", text: "O álbum sorteado respeita os filtros selecionados." });
-
 const result = resultPanel.createDiv();
+let resultMetadataStatus = "";
 
-// Beta 2: estado de sessão apenas em memória (não altera filtros persistidos).
-let betaScreen = "config";
-let betaCurrent = null;
-let betaHistory = [];
-let betaBusy = false;
-let betaFeedback = null;
-let betaPreferenceAnchor = null;
-let betaLastDecision = null;
-let betaDrawPreference = null;
-const betaAdaptiveStatus = resultPanel.createDiv({ cls: "roleta-beta-adaptive-status" });
-const betaDiagnostics = resultPanel.createEl("details", { cls: "roleta-beta-feedback" });
-betaDiagnostics.createEl("summary", { text: "Por que este álbum foi sorteado?" });
-const betaDiagnosticsBody = betaDiagnostics.createDiv({ cls: "roleta-beta-feedback-note" });
-const betaToolbar = resultPanel.createDiv({ cls: "roleta-beta-toolbar" });
-betaToolbar.createDiv({ cls: "roleta-beta-toolbar-title", text: "Roleta Musical · Sorteio" });
-const betaBack = betaToolbar.createEl("button", { text: "⚙ Voltar às configurações" });
-const betaActions = resultPanel.createDiv({ cls: "roleta-beta-actions" });
-const betaAgain = betaActions.createEl("button", { cls: "roleta-beta-primary", text: "🎲 Roletar novamente" });
-const betaReset = betaActions.createEl("button", { text: "↺ Reiniciar sessão" });
-const betaFeedbackPanel = resultPanel.createEl("details", { cls: "roleta-beta-feedback" });
-betaFeedbackPanel.createEl("summary", { text: "⚙ Ajustar próximo sorteio" });
-const betaFeedbackBody = betaFeedbackPanel.createDiv({ cls: "roleta-beta-feedback-body" });
-const betaFeedbackNote = betaFeedbackPanel.createDiv({ cls: "roleta-beta-feedback-note" });
-const betaHistoryPanel = resultPanel.createEl("details", { cls: "roleta-beta-history" });
-const betaHistorySummary = betaHistoryPanel.createEl("summary", { text: "Histórico da sessão (0)" });
-const betaHistoryList = betaHistoryPanel.createDiv({ cls: "roleta-beta-history-list" });
-resultPanel.insertBefore(betaToolbar, resultPanel.firstChild);
-resultPanel.insertBefore(result, betaActions);
+// O histórico pertence à sessão de sorteios.
+let drawHistory = [];
+let drawBusy = false;
+const resultToolbar = resultPanel.createDiv({ cls: "roleta-session-toolbar" });
+resultToolbar.createDiv({ cls: "roleta-session-toolbar-title", text: "Roleta Musical · Sorteio" });
+const backButton = resultToolbar.createEl("button", { text: "⚙ Voltar às configurações" });
+const sessionActions = resultPanel.createDiv({ cls: "roleta-session-actions" });
+const againButton = sessionActions.createEl("button", { cls: "roleta-session-primary", text: "🎲 Roletar novamente" });
+const skipButton = sessionActions.createEl("button", { text: "Pular animação" });
+let skipAnimation = false;
+skipButton.addEventListener("click", () => { skipAnimation = true; });
+const resetButton = sessionActions.createEl("button", { text: "↺ Reiniciar sessão" });
+const drawHistoryPanel = resultPanel.createEl("details", { cls: "roleta-session-history" });
+const drawHistorySummary = drawHistoryPanel.createEl("summary", { text: "Histórico da sessão (0)" });
+const drawHistoryList = drawHistoryPanel.createDiv({ cls: "roleta-session-history-list" });
+resultPanel.insertBefore(resultToolbar, resultPanel.firstChild);
+resultPanel.insertBefore(result, sessionActions);
 
-function betaWorkKey(a) { return `${norm(a?.artists?.[0] || a?.artist || "")}::${norm(stripEdition(a?.name || ""))}`; }
-function betaIds(a) { return [...new Set([a?.id, ...(a?.ids || [])].filter(Boolean))]; }
-function betaAlbumKey(a) { return betaIds(a)[0] ? `spotify:${betaIds(a)[0]}` : betaWorkKey(a); }
-function betaSameAlbum(a,b) {
-  return betaIds(a).some(id => betaIds(b).includes(id)) || betaWorkKey(a) === betaWorkKey(b);
+function albumWorkKey(a) { return `${norm(a?.artists?.[0] || a?.artist || "")}::${norm(stripEdition(a?.name || ""))}`; }
+function albumIds(a) { return [...new Set([a?.id, ...(a?.ids || [])].filter(Boolean))]; }
+function sameAlbum(a, b) {
+  return albumIds(a).some(id => albumIds(b).includes(id)) || albumWorkKey(a) === albumWorkKey(b);
 }
-function betaSetScreen(screen) {
-  betaScreen = screen;
-  wrapper.classList.toggle("roleta-beta-play", screen === "play");
-  wrapper.classList.toggle("roleta-beta-config", screen !== "play");
-  betaToolbar.style.display = screen === "play" ? "" : "none";
-  betaActions.style.display = screen === "play" ? "" : "none";
-  betaFeedbackPanel.style.display = screen === "play" ? "" : "none";
-  betaAdaptiveStatus.style.display = screen === "play" ? "" : "none";
-  betaDiagnostics.style.display = screen === "play" ? "" : "none";
-  betaHistoryPanel.style.display = screen === "play" ? "" : "none";
+function setScreen(screen) {
+  wrapper.classList.toggle("roleta-session-play", screen === "play");
+  wrapper.classList.toggle("roleta-session-config", screen !== "play");
+  resultToolbar.style.display = screen === "play" ? "" : "none";
+  sessionActions.style.display = screen === "play" ? "" : "none";
+  drawHistoryPanel.style.display = screen === "play" ? "" : "none";
   skipButton.style.display = "none";
 }
-function betaRenderHistory() {
-  betaHistorySummary.textContent = `Histórico da sessão (${betaHistory.length})`;
-  betaHistoryList.innerHTML = "";
-  for (let i = betaHistory.length - 1; i >= 0; i--) {
-    const album = betaHistory[i];
-    const item = betaHistoryList.createDiv({ cls: "roleta-beta-history-item" });
+function renderHistory() {
+  drawHistorySummary.textContent = `Histórico da sessão (${drawHistory.length})`;
+  drawHistoryList.innerHTML = "";
+  for (let i = drawHistory.length - 1; i >= 0; i--) {
+    const album = drawHistory[i];
+    const item = drawHistoryList.createDiv({ cls: "roleta-session-history-item" });
     item.createSpan({ text: `${album.name} — ${album.artist}` });
     const view = item.createEl("button", { text: "Rever" });
     view.addEventListener("click", () => {
-      if (betaBusy) return;
-      betaCurrent = album;
-      betaLastDecision = null; betaRenderDiagnostics();
-      betaFeedback = null; betaPreferenceAnchor = null; betaRenderFeedback();
+      if (drawBusy) return;
       renderResult(album);
     });
   }
 }
-function betaRecord(album) {
-  betaCurrent = album;
-  betaRenderFeedback();
-  if (!betaHistory.some(a => betaSameAlbum(a,album))) betaHistory.push(album);
-  betaRenderHistory();
+function recordDraw(album) {
+  if (!drawHistory.some(a => sameAlbum(a, album))) drawHistory.push(album);
+  renderHistory();
 }
-// As tags são evidências aproximadas, não descrições definitivas do som.
-const betaSoundGroups = {
-  energetic: /\b(energetic|upbeat|fast|aggressive|danceable)\b/i,
-  calm: /\b(calm|chill|soft|acoustic|smooth|mellow|relaxing|minimal|slow|easy listening)\b/i,
-  melancholic: /\b(sad|melancholic|melancholy|nostalgic|gloomy)\b/i,
-  dark: /\b(dark|gloom|horror)\b/i,
-  experimental: /\b(experimental|avant garde|abstract|improvisation)\b/i,
-  bright: /\b(happy|uplifting|sunny|joyful|bright)\b/i
-};
-function betaGenreTags(tags) {
-  return tags.filter(t => !Object.values(betaSoundGroups).some(re => re.exec(t)?.[0].toLowerCase() === t.toLowerCase()));
-}
-const betaGenericTags = new Set(["music","albums","favorites","favourite","favorite","seen live","american","english","male vocalists","female vocalists","2020s","2010s","2000s"]);
-function betaTags(album) {
-  const info = genreInfo(album);
-  if (info.state !== "found") return [];
-  return [...new Set(info.tags.map(t => norm(t.key || t.name || "")).filter(t => t && !betaGenericTags.has(t)))].slice(0, 25);
-}
-function betaSoundVector(tags) {
-  return Object.fromEntries(Object.entries(betaSoundGroups).map(([key, re]) => [key, tags.some(t => re.exec(t)?.[0].toLowerCase() === t.toLowerCase()) ? 1 : 0]));
-}
-function betaOverlap(a, b) {
-  if (!a.length || !b.length) return null;
-  const aa = new Set(a), bb = new Set(b);
-  let intersection = 0;
-  for (const t of aa) if (bb.has(t)) intersection++;
-  return intersection / Math.sqrt(aa.size * bb.size);
-}
-function betaSoundSimilarity(a, b) {
-  const aa = betaSoundVector(a), bb = betaSoundVector(b);
-  const activeA = Object.keys(aa).filter(k => aa[k]);
-  const activeB = Object.keys(bb).filter(k => bb[k]);
-  if (!activeA.length || !activeB.length) return null;
-  return betaOverlap(activeA, activeB);
-}
-function betaSimilarity(album, anchor, mode) {
-  const tags = betaTags(album);
-  const reference = anchor.tags;
-  const genre = betaOverlap(betaGenreTags(tags), betaGenreTags(reference));
-  const sound = betaSoundSimilarity(tags, reference);
-  if (mode === "genre") return genre;
-  if (mode === "sound") return sound;
-  if (genre === null && sound === null) return null;
-  if (mode === "both") return genre !== null && sound !== null ? .5 * genre + .5 * sound : (genre ?? sound);
-  return genre !== null && sound !== null ? 0.65 * genre + 0.35 * sound : (genre ?? sound);
-}
-function betaEvidence(album,pref) {
-  const genre = betaSimilarity(album,pref.anchor,"genre"), sound = betaSimilarity(album,pref.anchor,"sound");
-  if (pref.mode === "genre") return genre === null ? "unknown" : "sufficient";
-  if (pref.mode === "sound") return sound === null ? "unknown" : "sufficient";
-  return genre !== null && sound !== null ? "sufficient" : genre !== null || sound !== null ? "partial" : "unknown";
-}
-function betaAffinity(sim) {
-  return sim === null ? "Informações insuficientes" : sim >= .65 ? "Afinidade alta por tags" : sim >= .3 ? "Afinidade moderada por tags" : "Afinidade baixa por tags";
-}
-function betaWeight(album, pref) {
-  if (!pref) return 1;
-  const sim = betaSimilarity(album, pref.anchor, pref.mode);
-  if (sim === null) return .05;
-  const strength = pref.mode === "similar" ? 3.5 : pref.mode === "both" ? 2.2 : 1.7;
-  const evidence = betaEvidence(album,pref);
-  return (evidence === "partial" ? .25 : 1) * Math.max(0.12, Math.min(16, Math.exp((pref.mode === "similar" ? 1 : -1) * strength * sim)));
-}
-function betaPick(candidates, pref = null) {
-  const unseen = candidates.filter(a => !betaHistory.some(h => betaSameAlbum(h,a)));
+function pickAlbum(candidates) {
+  const drawnIds = new Set(drawHistory.flatMap(albumIds));
+  const drawnWorks = new Set(drawHistory.map(albumWorkKey));
+  const unseen = candidates.filter(album =>
+    !drawnWorks.has(albumWorkKey(album)) && !albumIds(album).some(id => drawnIds.has(id))
+  );
   const pool = unseen.length ? unseen : candidates;
   if (!pool.length) return null;
-  let exploratory = false;
-  let winner;
-  if (!pref) {
-    winner = state.drawMode === "surprise" ? pickSurprise(pool) : pool[Math.floor(Math.random() * pool.length)];
-  } else {
-    const weights = pool.map(a => betaWeight(a, pref));
-    let r = Math.random() * weights.reduce((sum, w) => sum + w, 0);
-    winner = pool[pool.length - 1];
-    for (let i = 0; i < pool.length; i++) if ((r -= weights[i]) <= 0) { winner = pool[i]; break; }
-  }
-  betaLastDecision = { pref, exploratory, winner, poolSize: pool.length,
-    similarity: pref ? betaSimilarity(winner, pref.anchor, pref.mode) : null,
-    evidence: pref ? betaEvidence(winner,pref) : null };
-  return winner;
+  return state.drawMode === "surprise" ? pickSurprise(pool) : pool[Math.floor(Math.random() * pool.length)];
 }
-function betaRenderDiagnostics() {
-  const d = betaLastDecision;
-  if (!d || !d.winner) {
-    betaDiagnosticsBody.textContent = "Nenhum sorteio concluído nesta sessão.";
-    return;
-  }
-  if (!d.pref) {
-    betaDiagnosticsBody.textContent = `Sorteio livre entre ${d.poolSize} álbuns elegíveis. Nenhuma referência adaptativa foi utilizada.`;
-    return;
-  }
-  const labels = {similar:"Mais parecido",genre:"Outro gênero",sound:"Outra sonoridade",both:"Mudar ambos"};
-  const anchor = d.pref.anchor;
-  const shared = betaTags(d.winner).filter(t => anchor.tags.includes(t));
-  const score = betaAffinity(d.similarity);
-  betaDiagnosticsBody.innerHTML = "";
-  const lines = [
-    `Referência: ${anchor.name} · ${anchor.entry?.artist || "artista desconhecido"}`,
-    `Ajuste utilizado: ${labels[d.pref.mode] || d.pref.mode}`,
-    `Afinidade heurística: ${score}`,
-    `Cobertura: ${d.evidence === "sufficient" ? "evidências na dimensão solicitada" : d.evidence === "partial" ? "evidências parciais; ajuste aproximado" : "fallback por informações insuficientes"}`,
-    "Gênero/estilo e descritores de atmosfera vêm de tags; não há análise de áudio.",
-    `Tags compartilhadas: ${shared.length ? shared.slice(0, 7).join(", ") : "nenhuma identificada"}`,
-    `Tipo de sorteio: ponderado pelo ajuste solicitado`,
-    `Candidatos elegíveis: ${d.poolSize}`
-  ];
-  for (const line of lines) betaDiagnosticsBody.createDiv({ text: line });
-}
-function betaRenderStatus() {
-  betaAdaptiveStatus.textContent = betaFeedback && betaPreferenceAnchor
-    ? `Próximo sorteio: ${betaFeedback} · referência: ${betaPreferenceAnchor.name} (uso único)`
-    : "Sorteio livre · nenhum ajuste pendente";
-}
-function betaRenderFeedback() {
-  betaFeedbackBody.innerHTML = "";
-  const options = [
-    ["similar", "👍 Mais parecido"], ["genre", "↗ Outro gênero"],
-    ["sound", "♫ Outra sonoridade"], ["both", "↗ Mudar ambos"],
-    ["clear", "✕ Limpar preferências"]
-  ];
-  for (const [id, label] of options) {
-    const b = betaFeedbackBody.createEl("button", { text: label + (betaFeedback === id ? " ✓" : "") });
-    b.disabled = betaBusy || (id !== "clear" && !betaCurrent);
-    b.addEventListener("click", () => {
-      if (betaBusy) return;
-      if (id === "clear") {
-        betaFeedback = null; betaPreferenceAnchor = null; betaLastDecision = null;
-      } else if (betaFeedback === id && betaPreferenceAnchor?.key === betaAlbumKey(betaCurrent)) {
-        betaFeedback = null; betaPreferenceAnchor = null;
-      } else {
-        betaFeedback = id;
-        betaPreferenceAnchor = { key: betaAlbumKey(betaCurrent), name: betaCurrent.name, entry: betaCurrent, tags: betaTags(betaCurrent) };
-      }
-      betaRenderFeedback();
-    });
-  }
-  betaFeedbackNote.textContent = betaFeedback
-    ? `Ajuste pendente para “${betaPreferenceAnchor?.name || "álbum"}”. Será aplicado SOMENTE ao clicar em Roletar novamente. Clique na mesma opção para cancelar.`
-    : "Nenhum ajuste pendente. Cada ajuste vale somente para o próximo sorteio. Tags ausentes são tratadas como desconhecidas.";
-  betaRenderStatus();
-}
-function betaPendingPreference() {
-  return betaFeedback && betaPreferenceAnchor
-    ? { mode: betaFeedback, anchor: { ...betaPreferenceAnchor } } : null;
-}
-betaBack.addEventListener("click", () => { if (!betaBusy) betaSetScreen("config"); });
-betaAgain.addEventListener("click", () => { if (!betaBusy) { prepareSpinAudio(); drawAlbum(); } });
-betaReset.addEventListener("click", () => {
-  if (betaBusy) return;
-  betaHistory = []; betaCurrent = null; betaFeedback = null; betaPreferenceAnchor = null; betaLastDecision = null;
-  betaRenderHistory(); betaRenderFeedback(); betaRenderDiagnostics();
+
+backButton.addEventListener("click", () => { if (!drawBusy) setScreen("config"); });
+againButton.addEventListener("click", () => { if (!drawBusy) { prepareSpinAudio(); drawAlbum(); } });
+resetButton.addEventListener("click", () => {
+  if (drawBusy) return;
+  drawHistory = [];
+  renderHistory();
   result.innerHTML = "";
   result.createDiv({ cls: "roleta-result-empty", text: "Sessão reiniciada. Clique em Roletar novamente para começar." });
 });
-betaRenderFeedback();
-betaRenderDiagnostics();
-betaSetScreen("config");
+setScreen("config");
 
 
 function paintSourceLine() {
@@ -3176,7 +2386,6 @@ function paintSourceLine() {
 
 async function refreshStats() {
   const candidates = applyFilters();
-  const pool = currentPool();
 
   stats.innerHTML = "";
 
@@ -3189,14 +2398,6 @@ async function refreshStats() {
   add(catalogEntries.length, "álbuns no acervo");
   if (spotifyLoaded) add(spotifyLibrary.length, "álbuns no Spotify");
   add(candidates.length, "candidatos elegíveis");
-  if (genreActive()) {
-    const cov = genreCoverage(genrePool());
-    if (cov.pending || cov.error) add(cov.pending + cov.error, "gêneros pendentes");
-  }
-
-  // V0.41 — mantém o bloco de gêneros em sincronia com os demais filtros
-  paintGenreMeta();
-  paintGenreList();
 }
 
 
@@ -3210,6 +2411,7 @@ function rebuildArtistSelect() {
   const artists = [...new Set(currentPool().flatMap(a => a.artists).filter(Boolean))]
     .sort((a, b) => a.localeCompare(b, "pt-BR", { sensitivity: "base" }));
 
+  if (current !== "all" && !artists.includes(current)) artists.unshift(current);
   artistSelect.parentElement?.remove();
 
   artistSelect = createSelect(
@@ -3218,7 +2420,7 @@ function rebuildArtistSelect() {
       { label: "Todos os artistas", value: "all" },
       ...artists.map(artist => ({ label: artist, value: artist }))
     ],
-    artists.includes(current) ? current : "all",
+    current,
     async value => {
       state.artist = value;
       saveState();
@@ -3226,10 +2428,6 @@ function rebuildArtistSelect() {
     }
   );
 
-  if (!artists.includes(current)) {
-    state.artist = "all";
-    saveState();
-  }
 }
 
 
@@ -3241,29 +2439,39 @@ function tag(parent, text) {
   parent.createDiv({ cls: "roleta-tag", text });
 }
 
+function allowedCover(url) {
+  if (!url) return false;
+  if (CFG.spotifyEnabled) return true;
+  try {
+    const {hostname} = new URL(url);
+    return !/(?:^|\.)(?:spotify\.com|scdn\.co|spotifycdn\.com)$/i.test(hostname);
+  } catch (_) {
+    return true;
+  }
+}
+
 function renderResult(album) {
   result.innerHTML = "";
 
   if (!album) {
     result.createDiv({
       cls: "roleta-result-empty",
-      text: genreActive()
-        ? "Nenhum álbum compatível com os gêneros selecionados e os demais filtros. " +
-          "Carregue os gêneros, ajuste a seleção/combinação ou inclua álbuns sem gênero identificado."
-        : "Nenhum álbum encontrado com os filtros atuais."
+      text: "Nenhum álbum encontrado com os filtros atuais."
     });
 
+    if (resultMetadataStatus) result.createDiv({ cls: "roleta-hint", text: resultMetadataStatus });
     return;
   }
 
   const card = result.createDiv({ cls: "roleta-result-card" });
+  if (resultMetadataStatus) result.createDiv({ cls: "roleta-hint", text: resultMetadataStatus });
 
   const cover = card.createDiv({ cls: "roleta-cover" });
 
   // A capa da nota pode apontar para um recurso local lento ou indisponível.
   // Tenta a imagem do Spotify já carregada antes de exibir o placeholder.
-  const fallbackImage = spotifyLibrary.find(a => betaSameAlbum(a,album))?.image || "";
-  const imageCandidates = [...new Set([album.image, fallbackImage].filter(Boolean))];
+  const fallbackImage = spotifyLibrary.find(a => sameAlbum(a, album))?.image || "";
+  const imageCandidates = [...new Set([album.image, fallbackImage].filter(allowedCover))];
   function showCoverCandidate(index) {
     cover.innerHTML = "";
     if (index >= imageCandidates.length) { cover.textContent = "💿"; return; }
@@ -3294,27 +2502,20 @@ function renderResult(album) {
 
   const meta = body.createDiv({ cls: "roleta-result-meta" });
 
-  tag(meta, `⏱️ ${album.durationMs > 0 ? formatDuration(album.durationMs) : "Duração indisponível"}`);
+  const durationLabel = album.durationMs > 0 ? formatDuration(album.durationMs) : {
+    pending: "Duração ainda não consultada",
+    error: "Falha ao consultar duração",
+    none: "Duração indisponível"
+  }[album.durationStatus];
+  tag(meta, `⏱️ ${durationLabel || "Duração indisponível"}`);
 
-  if (album.durationSource === "spotify") tag(meta, "Spotify");
-  if (album.durationSource === "lastfm") tag(meta, "Last.fm");
+  if (album.durationSource === "spotify") tag(meta, "Duração · Spotify");
+  if (album.durationSource === "musicbrainz") tag(meta, "Duração · MusicBrainz");
+  if (album.durationStatus === "cached") tag(meta, "Em cache");
 
   tag(meta, album.catalogued ? "📚 Catalogado" : "📭 Não catalogado");
 
   if (album.albumType) tag(meta, `💿 ${album.albumType}`);
-
-  // V0.41 — com o filtro de gêneros ligado, mostra os gêneros e a origem das tags
-  if (genreActive()) {
-    const info = genreInfo(album);
-
-    if (info.state === "found") {
-      for (const t of info.tags.slice(0, 4)) tag(meta, `🏷️ ${genreLabel(t.key, t.name)}`);
-
-      if (info.source === "artist") tag(meta, "gêneros do artista (aproximado)");
-    } else {
-      tag(meta, "🏷️ sem gênero identificado");
-    }
-  }
 
   if (Number(album.rating) > 0) tag(meta, `⭐ ${fmtRating(Number(album.rating))}`);
 
@@ -3329,24 +2530,26 @@ function renderResult(album) {
 
   const actions = body.createDiv({ cls: "roleta-result-buttons" });
 
-  // Spotify: link direto quando conhecido; senão busca pontual ao clicar
-  const spotifyButton = actions.createEl("button", {
-    text: album.spotifyUrl ? "🎧 Abrir no Spotify" : "🔎 Procurar no Spotify"
-  });
+  if (CFG.spotifyEnabled) {
+    // Spotify: link direto quando conhecido; senão busca pontual ao clicar
+    const spotifyButton = actions.createEl("button", {
+      text: album.spotifyUrl ? "🎧 Abrir no Spotify" : "🔎 Procurar no Spotify"
+    });
 
-  spotifyButton.addEventListener("click", async () => {
-    spotifyButton.disabled = true;
+    spotifyButton.addEventListener("click", async () => {
+      spotifyButton.disabled = true;
 
-    try {
-      const url = await findSpotifyLink(album);
+      try {
+        const url = await findSpotifyLink(album);
 
-      if (album.spotifyUrl) spotifyButton.textContent = "🎧 Abrir no Spotify";
+        if (album.spotifyUrl) spotifyButton.textContent = "🎧 Abrir no Spotify";
 
-      openURL(url);
-    } finally {
-      spotifyButton.disabled = false;
-    }
-  });
+        openURL(url);
+      } finally {
+        spotifyButton.disabled = false;
+      }
+    });
+  }
 
   if (album.catalogued && album.catalogPath) {
     const noteButton = actions.createEl("button", { text: "📖 Abrir nota" });
@@ -3365,7 +2568,7 @@ function prepareSpinAudio() {
     if (!AudioCtor) return;
     if (!spinAudioContext || spinAudioContext.state === "closed") spinAudioContext = new AudioCtor();
     if (spinAudioContext.state === "suspended") spinAudioContext.resume().catch(() => {});
-  } catch (e) { console.warn("[Roleta V1.2] Áudio indisponível", e); }
+  } catch (e) { console.warn("[Roleta V1.4.0] Áudio indisponível", e); }
 }
 function spinTone(freq, duration, delay = 0, type = "sine", intensity = 1) {
   if (state.soundMode === "off" || state.soundVolume <= 0 || !wrapper.isConnected) return;
@@ -3382,7 +2585,7 @@ function spinTone(freq, duration, delay = 0, type = "sine", intensity = 1) {
     osc.connect(gain); gain.connect(ctx.destination);
     osc.start(at); osc.stop(at + duration + 0.015);
     osc.onended = () => { osc.disconnect(); gain.disconnect(); };
-  } catch (e) { console.warn("[Roleta V1.2] Falha no som", e); }
+  } catch (e) { console.warn("[Roleta V1.4.0] Falha no som", e); }
 }
 function playSpinTick(i) {
   if (state.soundMode === "full") {
@@ -3405,26 +2608,44 @@ function playSpinReveal() {
 
 // V1.1 — animação visual. O vencedor é definido antes da animação;
 // os álbuns intermediários não influenciam as probabilidades do sorteio.
-const animationCSS = document.createElement("style");
-animationCSS.textContent = `
-.roleta-skip-button{color:var(--nt-ink)!important}
-.roleta-spin-stage{display:flex;gap:17px;align-items:center;min-height:150px;padding:12px;border:1px solid var(--nt-line);border-radius:6px;background:var(--nt-bg);overflow:hidden}
-.roleta-spin-stage .roleta-cover{transition:transform .13s ease,opacity .13s ease;box-shadow:0 0 0 2px var(--nt-accent-bg)}
-.roleta-spin-stage.is-changing .roleta-cover{transform:scale(.94);opacity:.65}
-.roleta-spin-stage .roleta-result-title{font-size:19px}
-.roleta-spin-progress{height:3px;background:var(--nt-line);border-radius:3px;overflow:hidden;margin-top:12px}
-.roleta-spin-progress>div{height:100%;background:var(--nt-accent);transition:width .14s linear}
-.roleta-spin-label{font-size:10px;text-transform:uppercase;letter-spacing:.12em;color:var(--nt-accent);font-weight:750}
-@media(max-width:600px){.roleta-spin-stage{flex-direction:column;align-items:flex-start}.roleta-spin-stage .roleta-cover{width:120px;height:120px;flex-basis:120px}}
-@media(prefers-reduced-motion:reduce){.roleta-spin-stage .roleta-cover,.roleta-spin-progress>div{transition:none!important}}
-`;
-document.head.appendChild(animationCSS);
+style.textContent += `
+:where(.ntn-experiment-roulette.ntn-visual-beta) .roleta-spin-stage {display:flex;gap:17px;align-items:center;min-height:150px;padding:12px;border:1px solid var(--nt-line);border-radius:6px;background:var(--nt-bg);overflow:hidden}
+:where(.ntn-experiment-roulette.ntn-visual-beta) .roleta-spin-stage .roleta-cover {transition:transform .13s ease,opacity .13s ease;box-shadow:0 0 0 2px var(--nt-accent-bg)}
+:where(.ntn-experiment-roulette.ntn-visual-beta) .roleta-spin-stage .roleta-result-title {font-size:19px}
+:where(.ntn-experiment-roulette.ntn-visual-beta) .roleta-spin-progress {height:3px;background:var(--nt-line);border-radius:3px;overflow:hidden;margin-top:12px}
+:where(.ntn-experiment-roulette.ntn-visual-beta) .roleta-spin-progress>div {height:100%;background:var(--nt-accent);transition:width .14s linear}
+:where(.ntn-experiment-roulette.ntn-visual-beta) .roleta-spin-label {font-size:10px;text-transform:uppercase;letter-spacing:.12em;color:var(--nt-accent);font-weight:750}
+@media(max-width:600px){:where(.ntn-experiment-roulette.ntn-visual-beta) .roleta-spin-stage {flex-direction:column;align-items:flex-start}:where(.ntn-experiment-roulette.ntn-visual-beta) .roleta-spin-stage .roleta-cover {width:120px;height:120px;flex-basis:120px}}
+@container(max-width:600px){:where(.ntn-experiment-roulette.ntn-visual-beta) .roleta-spin-stage {flex-direction:column;align-items:flex-start}:where(.ntn-experiment-roulette.ntn-visual-beta) .roleta-spin-stage .roleta-cover {width:120px;height:120px;flex-basis:120px}}
+@media(prefers-reduced-motion:reduce){:where(.ntn-experiment-roulette.ntn-visual-beta) .roleta-spin-stage .roleta-cover,:where(.ntn-experiment-roulette.ntn-visual-beta) .roleta-spin-progress>div {transition:none!important}}
+
+.ntn-experiment-roulette.ntn-visual-beta {container-type:inline-size;}
+@container (max-width:650px) {
+ .ntn-experiment-roulette.ntn-visual-beta button {min-height:44px!important;}
+ .ntn-experiment-roulette.ntn-visual-beta :is(input:not([type=checkbox]):not([type=radio]):not([type=range]),select) {min-height:42px;}
+}
+
+ .ntn-experiment-roulette.ntn-visual-beta {background:linear-gradient(145deg, var(--ntn-ui-wash,var(--ntn-ui-surface)) 0%, var(--ntn-ui-bg) 55%);}
+ .ntn-experiment-roulette.ntn-visual-beta .roleta-hero {border-bottom:0;padding:0 0 var(--ntn-ui-space-2);}
+ .ntn-experiment-roulette.ntn-visual-beta :is(.roleta-hero-title,.roleta-result-title) {font-family:Georgia, "Times New Roman", serif;font-weight:700;line-height:1.13;}
+ .ntn-experiment-roulette.ntn-visual-beta .roleta-controls-panel {background:transparent;border-width:0;padding:0;}
+ .ntn-experiment-roulette.ntn-visual-beta .roleta-result-card {border-radius:var(--ntn-ui-radius);}
+ .ntn-experiment-roulette.ntn-visual-beta .roleta-section-title {margin-bottom:var(--ntn-ui-space-3);}
+ .ntn-experiment-roulette.ntn-visual-beta .roleta-stats {gap:var(--ntn-ui-space-2);}
+ .ntn-experiment-roulette.ntn-visual-beta .roleta-result-buttons {gap:var(--ntn-ui-space-2);}
+ .ntn-experiment-roulette.ntn-visual-beta .roleta-session-history {border:0;border-top:1px solid var(--ntn-ui-border);border-radius:0;background:none;padding:var(--ntn-ui-space-3) 0 0;}
+ .ntn-experiment-roulette.ntn-visual-beta .roleta-session-history-item {background:var(--ntn-ui-surface);}
+ @container (max-width:650px) {
+  .ntn-experiment-roulette.ntn-visual-beta.roleta-session-play .roleta-result-card {flex-direction:column;align-items:stretch;}
+  .ntn-experiment-roulette.ntn-visual-beta.roleta-session-play .roleta-cover {width:min(75cqw,280px);height:auto;aspect-ratio:1;flex:0 0 auto;}
+ }
+ `;
 
 function renderSpinFrame(album, progress) {
   result.innerHTML = "";
   const stage = result.createDiv({ cls: "roleta-spin-stage" });
   const cover = stage.createDiv({ cls: "roleta-cover" });
-  if (album?.image) {
+  if (allowedCover(album?.image)) {
     const img = cover.createEl("img");
     img.src = album.image;
     img.alt = "";
@@ -3439,10 +2660,9 @@ function renderSpinFrame(album, progress) {
   fill.style.width = `${Math.round(progress * 100)}%`;
 }
 
-async function animateDraw(candidates, winner) {
+async function animateDraw(candidates) {
   if (!state.animationEnabled || candidates.length < 2 ||
       window.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches) return;
-  animationInProgress = true;
   skipAnimation = false;
   skipButton.style.display = "";
   try {
@@ -3463,35 +2683,24 @@ async function animateDraw(candidates, winner) {
       await new Promise(resolve => setTimeout(resolve, 40 + Math.round(225 * t * t)));
     }
   } finally {
-    animationInProgress = false;
     skipButton.style.display = "none";
   }
 }
 
-// V1.0 — sorteio ponderado moderado, sem excluir candidatos.
-// Gêneros desconhecidos não são tratados como gêneros raros.
+// Surpresa favorece artistas menos frequentes entre os candidatos elegíveis.
 function pickSurprise(candidates) {
   if (candidates.length < 2) return candidates[0];
-  const artists = new Map(), genres = new Map();
+  const artists = new Map();
   const names = a => [...new Set((a.artists || [a.artist]).map(norm).filter(Boolean))];
-  const tags = a => {
-    const info = genreInfo(a);
-    return info.state === "found" ? [...new Set(info.tags.map(t => t.key))] : [];
-  };
   for (const album of candidates) {
     for (const a of names(album)) artists.set(a, (artists.get(a) || 0) + 1);
-    for (const g of tags(album)) genres.set(g, (genres.get(g) || 0) + 1);
   }
-  const rarity = (keys, freq) => keys.length
-    ? keys.reduce((sum, key) => sum + 1 / Math.sqrt(freq.get(key) || 1), 0) / keys.length
-    : null;
   const weights = candidates.map(album => {
-    const artistRarity = rarity(names(album), artists);
-    const genreRarity = rarity(tags(album), genres);
-    // Intensidade moderada: no máximo 3x de peso; gênero 60%, artista 40%.
-    const score = genreRarity === null ? (artistRarity ?? 0.5)
-      : 0.6 * genreRarity + 0.4 * (artistRarity ?? 0.5);
-    return 1 + 2 * Math.max(0, Math.min(1, score));
+    const keys = names(album);
+    const rarity = keys.length
+      ? keys.reduce((sum, key) => sum + 1 / Math.sqrt(artists.get(key)), 0) / keys.length
+      : 0.5;
+    return 1 + 2 * rarity;
   });
   const total = weights.reduce((a, b) => a + b, 0);
   let draw = Math.random() * total;
@@ -3507,116 +2716,64 @@ function pickSurprise(candidates) {
 // ------------------------------------------------------------
 
 async function drawAlbum() {
-  if (betaBusy) return;
-  betaBusy = true;
-  const pendingPreference = betaPendingPreference();
-  betaSetScreen("play");
-  betaDiagnostics.open = false;
-  betaAgain.disabled = true;
-  betaRenderFeedback();
-  betaBack.disabled = true;
-  betaReset.disabled = true;
+  if (drawBusy || libraryBusy || (!catalogMode() && !spotifyLoaded)) return;
+  drawBusy = true;
+  setScreen("play");
+  againButton.disabled = true;
+  backButton.disabled = true;
+  resetButton.disabled = true;
   drawButton.disabled = true;
   reloadButton.disabled = true;
 
   try {
     result.innerHTML = "";
+    resultMetadataStatus = "";
 
-    // V0.41 — com filtro de gêneros, consulta (só) quem ainda não foi consultado
-    // e já passou nos outros filtros. Falha temporária não vira "sem gênero".
-    if (genreActive() && lastfmEnabled()) {
-      const pendingGenres = genrePool().filter(a => {
-        const s = genreInfo(a).state;
-
-        return s === "pending" || s === "error";
-      });
-
-      if (pendingGenres.length) {
-        const loading = result.createDiv({
-          cls: "roleta-loading",
-          text: `🏷️ Buscando gêneros (${pendingGenres.length} álbuns)...`
-        });
-
-        const outcome = await loadGenres(pendingGenres, {
-          onProgress: (done, total) => {
-            if (loading.isConnected) loading.textContent = `🏷️ Buscando gêneros (${done}/${total})...`;
-          }
-        });
-
-        if (!outcome.cancelled) {
-          genreMessage = outcome.failed || outcome.aborted ? describeGenreOutcome(outcome) : "";
-        }
-
-        result.innerHTML = "";
-
-        await refreshStats();
-      }
-    }
-
-    if (state.duration !== "any") {
+    if (hasDurationRestriction()) {
       // só calcula duração dos álbuns que já passaram nos outros filtros
       const pending = applyFilters({ skipDuration: true }).filter(a => !(a.durationMs > 0));
 
       if (pending.length) {
-        result.createDiv({
-          cls: "roleta-loading",
-          text: `⏱️ Calculando durações (${pending.length} álbuns)...`
+        const progress = result.createDiv({ cls: "roleta-loading", attr: { role: "status" } });
+        progress.textContent = `Calculando durações (0/${pending.length})…`;
+        await enrichDurations(pending, done => {
+          if (progress.isConnected) progress.textContent = `Calculando durações (${done}/${pending.length})…`;
         });
-
-        await enrichDurations(pending);
+        const unknown = pending.filter(album => !(album.durationMs > 0));
+        const errors = unknown.filter(album => album.durationStatus === "error").length;
+        if (unknown.length) {
+          resultMetadataStatus = `Duração indisponível para ${unknown.length} ${unknown.length === 1 ? "álbum" : "álbuns"}` +
+            (errors ? ` · ${errors} com falha de consulta.` : ".");
+        }
         await refreshStats();
       }
     }
 
     const candidates = applyFilters();
 
-    // Busca metadados para a adaptação mesmo quando o filtro manual de gêneros está desligado.
-    // Limite por sorteio para evitar consultas excessivas em bibliotecas grandes.
-    if (pendingPreference && lastfmEnabled()) {
-      const anchors = [pendingPreference.anchor];
-      const missingAnchors = anchors.filter(a => a.entry && betaTags(a.entry).length === 0 && needsGenreFetch(a.entry));
-      const missingCandidates = candidates.filter(a => betaTags(a).length === 0 && needsGenreFetch(a));
-      const queue = [...new Map([...missingAnchors.map(a => a.entry), ...missingCandidates.slice(0, 45)].map(a => [a.key, a])).values()];
-      if (queue.length) {
-        const loading = result.createDiv({ cls: "roleta-loading", text: `🏷️ Preparando similaridades (${queue.length} álbuns)...` });
-        await loadGenres(queue, { onProgress: (done, total) => {
-          if (loading.isConnected) loading.textContent = `🏷️ Preparando similaridades (${done}/${total})...`;
-        }});
-        loading.remove();
-      }
-      if (pendingPreference.anchor.entry) pendingPreference.anchor.tags = betaTags(pendingPreference.anchor.entry);
-    }
-
     if (!candidates.length) {
       renderResult(null);
-
       return;
     }
 
-    const winner = betaPick(candidates, pendingPreference);
-    await animateDraw(candidates, winner);
+    const winner = pickAlbum(candidates);
+    await animateDraw(candidates);
     if (wrapper.isConnected) {
       renderResult(winner);
-      betaRecord(winner);
-      betaRenderDiagnostics();
-      // Consome o ajuste somente depois de concluir o sorteio com sucesso.
-      if (pendingPreference) { betaFeedback = null; betaPreferenceAnchor = null; betaRenderFeedback(); }
-      if (pendingPreference && betaLastDecision?.evidence !== "sufficient")
-        betaAdaptiveStatus.textContent = "Ajuste aproximado: cobertura de tags insuficiente. Consulte os detalhes da escolha.";
+      recordDraw(winner);
       playSpinReveal();
     }
   } catch (error) {
-    console.error("[Roleta V1.2]", error);
+    console.error("[Roleta V1.4.0]", error);
 
     result.innerHTML = "";
 
     result.createDiv({ cls: "roleta-error", text: `Erro: ${error?.message || error}` });
   } finally {
-    betaBusy = false;
-    betaAgain.disabled = false;
-    betaRenderFeedback();
-    betaBack.disabled = false;
-    betaReset.disabled = false;
+    drawBusy = false;
+    againButton.disabled = false;
+    backButton.disabled = false;
+    resetButton.disabled = false;
     drawButton.disabled = false;
     reloadButton.disabled = false;
   }
@@ -3627,114 +2784,52 @@ async function drawAlbum() {
 // TROCA DO FILTRO "CATÁLOGO"
 // ------------------------------------------------------------
 
-async function onCatalogChange(value) {
-  // V0.41 — a carga de gêneros em andamento era para o conjunto anterior
-  cancelGenreLoad();
+let libraryBusy = false;
+let libraryError = "";
 
-  // V0.41 — se a inicialização falhou antes de montar o bloco de gêneros, monta agora
-  if (!genreUI) renderGenreFilters();
+function paintLibraryStatus() {
+  if (libraryBusy) sourceLine.textContent = "Carregando biblioteca Spotify…";
+  else if (libraryError && !catalogMode()) sourceLine.textContent = libraryError;
+  else paintSourceLine();
+  drawButton.disabled = libraryBusy || (!catalogMode() && !spotifyLoaded);
+  reloadButton.disabled = libraryBusy;
+}
 
-  state.catalog = value;
-  saveState();
-
-  paintSourceLine();
-  renderAcervoFilters();
-
-  // fora do modo catalogado, o sorteio depende da biblioteca do Spotify
-  if (!catalogMode() && !spotifyLoaded) {
-    drawButton.disabled = true;
-    reloadButton.disabled = true;
-
-    result.innerHTML = "";
-    result.createDiv({ cls: "roleta-loading", text: "⏳ Carregando biblioteca do Spotify..." });
-
+async function refreshLibrary(force) {
+  libraryError = "";
+  if (!catalogMode() && (force || !spotifyLoaded)) {
+    libraryBusy = true;
+    catalogSelect.disabled = true;
+    paintLibraryStatus();
     try {
-      await ensureSpotifyLibrary();
-
-      linkCatalogWithSpotify();
-
-      result.innerHTML = "";
+      await ensureSpotifyLibrary(force);
     } catch (error) {
-      console.error("[Roleta V0.42]", error);
-
-      result.innerHTML = "";
-      result.createDiv({
-        cls: "roleta-error",
-        text: `Não foi possível carregar a biblioteca do Spotify: ${error?.message || error}`
-      });
+      spotifyLoaded = false;
+      spotifyLibrary = [];
+      libraryError = `${error?.message || error} Selecione “Catalogado” para sortear pelo acervo.`;
     } finally {
-      drawButton.disabled = false;
-      reloadButton.disabled = false;
+      catalogSelect.disabled = false;
+      libraryBusy = false;
     }
   }
-
+  linkCatalogWithSpotify();
+  paintLibraryStatus();
   rebuildArtistSelect();
-
   await refreshStats();
 }
 
-
-// ------------------------------------------------------------
-// CARREGAMENTO INICIAL
-// ------------------------------------------------------------
-
-async function initialize() {
-  drawButton.disabled = true;
-  reloadButton.disabled = true;
-
-  // V0.41 — recarregar a biblioteca invalida qualquer carga de gêneros anterior
-  cancelGenreLoad();
-  genreFailures.clear();
-
-  result.innerHTML = "";
-  result.createDiv({ cls: "roleta-loading", text: "📚 Lendo o acervo..." });
-
-  try {
-    // acervo de notas: local e rápido
-    loadCatalog();
-
-    // Spotify: obrigatório fora do modo catalogado; opcional dentro dele
-    if (!catalogMode() || spotifyLoaded) {
-      result.innerHTML = "";
-      result.createDiv({ cls: "roleta-loading", text: "⏳ Carregando biblioteca do Spotify..." });
-
-      try {
-        await ensureSpotifyLibrary(true);
-      } catch (error) {
-        if (!catalogMode()) throw error;
-
-        console.warn("[Roleta V0.42] Spotify indisponível (modo acervo segue offline):", error);
-      }
-    }
-
-    linkCatalogWithSpotify();
-
-    paintSourceLine();
-    renderAcervoFilters();
-    renderGenreFilters(); // V0.41 — usa só o cache; nenhuma requisição aqui
-    rebuildArtistSelect();
-
-    await refreshStats();
-
-    result.innerHTML = "";
-    result.createDiv({
-      cls: "roleta-result-empty",
-      text: "Pronto. Configure os filtros e clique em “Sortear álbum”."
-    });
-  } catch (error) {
-    console.error("[Roleta V0.42] Falha na inicialização:", error);
-
-    result.innerHTML = "";
-    result.createDiv({
-      cls: "roleta-error",
-      text: `Não foi possível carregar a biblioteca do Spotify: ${error?.message || error}`
-    });
-  } finally {
-    drawButton.disabled = false;
-    reloadButton.disabled = false;
-  }
+async function onCatalogChange(value) {
+  state.catalog = value;
+  saveState();
+  renderAcervoFilters();
+  await refreshLibrary(false);
 }
 
+async function initialize() {
+  loadCatalog();
+  renderAcervoFilters();
+  await refreshLibrary(true);
+}
 
 // ------------------------------------------------------------
 // EVENTOS E INÍCIO
@@ -3745,8 +2840,8 @@ drawButton.addEventListener("click", () => {
   drawAlbum();
 });
 reloadButton.addEventListener("click", async () => {
-  betaHistory = []; betaCurrent = null; betaFeedback = null; betaPreferenceAnchor = null; betaLastDecision = null;
-  betaRenderHistory(); betaRenderFeedback(); betaSetScreen("config");
+  drawHistory = [];
+  renderHistory(); setScreen("config");
   await initialize();
 });
 

@@ -57,7 +57,10 @@ async function fetchResponse(url, asJson = false) {
   const headers = asJson
     ? {"Accept":"application/vnd.github+json", "X-GitHub-Api-Version":"2022-11-28"}
     : {"Accept":"application/octet-stream"};
-  const result = await requestUrl({url, method:"GET", throw:false, headers});
+  const http = typeof requestUrl === "function" ? requestUrl :
+    window.requestUrl || (typeof require === "function" ? require("obsidian").requestUrl : null);
+  if (typeof http !== "function") throw Error("Transporte do Obsidian indisponível.");
+  const result = await http({url, method:"GET", throw:false, headers});
   if (result.status < 200 || result.status >= 300) throw Error(`HTTP ${result.status} em ${url}`);
   return result;
 }
@@ -71,7 +74,8 @@ function hex(bytes) {
 async function sha256(bytes) {
   const subtle = globalThis.crypto?.subtle;
   if (subtle) return hex(new Uint8Array(await subtle.digest("SHA-256", bytes)));
-  if (!Platform.isMobile) return require("crypto").createHash("sha256").update(Buffer.from(bytes)).digest("hex");
+  if (typeof require === "function" && !require("obsidian").Platform.isMobile)
+    return require("crypto").createHash("sha256").update(Buffer.from(bytes)).digest("hex");
   throw Error("SHA-256 indisponível neste dispositivo; instalação cancelada.");
 }
 async function mkdirs(path) {

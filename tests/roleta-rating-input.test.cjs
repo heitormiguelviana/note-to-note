@@ -2,7 +2,7 @@ const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
-const source = fs.readFileSync('betas/Roleta-Beta.md', 'utf8');
+const source = fs.readFileSync('src/Roleta.md', 'utf8');
 
 test('filtro de nota da Roleta usa campos numéricos sem controles deslizantes', () => {
   assert.match(source, /makeRatingField\("Mínima", state\.ratingMin\)/);

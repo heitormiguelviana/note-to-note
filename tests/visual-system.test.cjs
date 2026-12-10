@@ -1,31 +1,35 @@
-const {test}=require('node:test');const assert=require('node:assert/strict');const fs=require('node:fs');const crypto=require('node:crypto');const AsyncFunction=Object.getPrototypeOf(async function(){}).constructor;
-const names=['Central','Roleta','Configuracoes','Diario.Musical','Monitor','Relatorio'];
-const activeBetas=new Set(['Roleta','Diario.Musical']);
-const betaMarker=/\n\/\* NTN VISUAL BETA — START \*\/[\s\S]*?\/\* NTN VISUAL BETA — END \*\/\n/;
-function normalize(s){return s.replace('// NOTE TO NOTE — BETA VISUAL 1 (base oficial preservada)\n','').replace(betaMarker,'').replace(/ ntn-visual-beta/g,'').replace(', "ntn-visual-beta"','').replace(/ root.addClass\("ntn-visual-beta"\);/g,'').replaceAll('roleta-v04-visual-beta-style','roleta-v04-style').replaceAll('musical-config-v25-visual-beta-style','musical-config-v25-style');}
-function compile(source){new AsyncFunction('dv','app',source.replace(/^```dataviewjs\s*/,'').replace(/\s*```\s*$/,''));}
-for(const name of names)test(name+': módulo oficial e beta ativa compilam e mantêm o escopo visual',()=>{
- const official=fs.readFileSync('src/'+name+'.md','utf8');compile(official);
- const betaPath='betas/'+name+'-Beta.md';
- if(!activeBetas.has(name)){assert.ok(!fs.existsSync(betaPath),'beta redundante removida: '+betaPath);return;}
- const baseline=fs.readFileSync('betas/backups/pre-release-v1.3.0/'+name+'.md','utf8'),beta=fs.readFileSync(betaPath,'utf8');compile(beta);
- const css=beta.match(betaMarker)?.[0];assert.ok(css);assert.ok(css.includes('prefers-reduced-motion'));assert.ok(css.includes('focus-visible'));assert.ok(css.includes('max-width:650px'));
- assert.ok(!/(^|\n)\s*(body|html|button|input|\*)\s*[{,]/m.test(css));assert.equal((css.match(/{/g)||[]).length,(css.match(/}/g)||[]).length);
- if(name==='Roleta'){
-  assert.match(beta,/type: "number"[\s\S]*step: String\(CFG\.ratingStep\)/);assert.doesNotMatch(beta,/type:\s*["']range["']|roleta-range(?:-track|-fill|-scale)?/);
-  for(const fn of ['loadState','saveState','applyFilters','matchesRatingFilter']){const body=s=>{const start=s.indexOf('function '+fn+'(');assert.ok(start>=0,fn);const end=s.indexOf('\n}',start);return s.slice(start,end+2);};assert.equal(body(beta),body(baseline),fn+' preservada');}
- }else{
-  assert.match(beta,/Catalogado recentemente/);assert.match(beta,/Mais bem avaliados/);assert.match(beta,/listModeButton/);assert.match(beta,/gridModeButton/);
+const {test}=require('node:test');
+const assert=require('node:assert/strict');
+const fs=require('node:fs');
+const AsyncFunction=Object.getPrototypeOf(async function(){}).constructor;
+const {components}=JSON.parse(fs.readFileSync('manifest.json','utf8'));
+const sources=components.map(c=>fs.readFileSync('src/'+c.source,'utf8'));
+const config=fs.readFileSync('src/Configuracoes.md','utf8');
+
+test('cinco notas oficiais compilam e têm destinos reconhecidos por Configurações',()=>{
+ assert.equal(components.length,5);
+ for(const [i,c] of components.entries()){
+  const body=sources[i].match(/^```dataviewjs\s*([\s\S]*?)\s*```\s*$/)?.[1];
+  assert.ok(body,c.source);
+  new AsyncFunction('dv','app',body);
+  assert.ok(config.includes(JSON.stringify(c.destination)),c.id);
  }
 });
-test('backups imutáveis, catálogo de betas ativas e manifesto de destinos',()=>{
- const records=JSON.parse(fs.readFileSync('betas/backups/pre-padronizacao/index.json'));
- for(const r of records){assert.equal(crypto.createHash('sha256').update(fs.readFileSync(r.backup)).digest('hex'),r.sha256);if(r.source.startsWith('src/')&&!['src/Central.md','src/Roleta.md'].includes(r.source))assert.deepEqual(fs.readFileSync(r.source.replace('src/','betas/backups/pre-release-v1.3.0/')),fs.readFileSync(r.backup));}
- const manifest=JSON.parse(fs.readFileSync('docs/references/manifest-v1.2.1.json'));const config=fs.readFileSync('src/Configuracoes.md','utf8');
- for(const c of manifest.components){assert.ok(fs.existsSync('src/'+c.source));assert.ok(config.includes(c.destination));}
- assert.deepEqual([...activeBetas].sort(),['Diario.Musical','Roleta'].sort());
+
+for(const name of ['Diario.Musical','Roleta'])test(name+': escopo visual, foco, responsividade e movimento reduzido',()=>{
+ const source=fs.readFileSync('src/'+name+'.md','utf8');
+ const css=source.match(/\/\* NTN VISUAL — START \*\/[\s\S]*?\/\* NTN VISUAL — END \*\//)?.[0];
+ assert.ok(css);
+ assert.match(css,/prefers-reduced-motion/);
+ assert.match(css,/focus-visible/);
+ assert.match(css,/max-width:650px/);
+ assert.doesNotMatch(css,/(^|\n)\s*(body|html|button|input|\*)\s*[{,]/m);
+ assert.equal((css.match(/{/g)||[]).length,(css.match(/}/g)||[]).length);
 });
-test('módulos promovidos correspondem às betas ativas; betas iguais ao oficial foram retiradas',()=>{
- const {versions,promote}=require('../tools/release-source.cjs');
- for(const name of Object.keys(versions)){const official=fs.readFileSync('src/'+name+'.md','utf8');if(activeBetas.has(name))assert.equal(official,promote(name,fs.readFileSync('betas/'+name+'-Beta.md','utf8')));else assert.ok(!fs.existsSync('betas/'+name+'-Beta.md'));}
+
+test('os cinco módulos usam o mesmo runtime e as mesmas paletas globais',()=>{
+ const blocks=sources.map(source=>
+  source.match(/\/\/ NTN APARÊNCIA — INÍCIO DO BLOCO COMPARTILHADO[\s\S]+?\/\/ NTN APARÊNCIA — FIM DO BLOCO COMPARTILHADO/)?.[0]);
+ assert.ok(blocks.every(block=>block&&block===blocks[0]));
+ for(const id of ['default','blue','orange','green','purple','mono'])assert.match(blocks[0],new RegExp(id+':'));
 });

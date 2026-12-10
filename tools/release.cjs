@@ -1,27 +1,67 @@
-// Valida o contrato real do bootstrap/gerenciador e prepara apenas os oito assets oficiais.
-const fs=require('node:fs'),path=require('node:path'),crypto=require('node:crypto');
-const {versions}=require('./release-source.cjs');
-const manifest=JSON.parse(fs.readFileSync('manifest.json'));
-const previous=JSON.parse(fs.readFileSync('docs/references/manifest-v1.2.1.json'));
-const canonical=new Map(previous.components.map(c=>[c.id,c]));
-if(manifest.schemaVersion!==1||manifest.project!=='Note to Note'||manifest.channel!=='stable'||!/^\d+\.\d+\.\d+$/.test(manifest.release))throw Error('Cabeçalho do manifesto inválido');
-if(manifest.components.length!==6)throw Error('São necessários seis módulos');
-const ids=new Set();
-for(const c of manifest.components){
- const ref=canonical.get(c.id);if(!ref||ids.has(c.id)||c.source!==ref.source||c.destination!==ref.destination||c.required!==ref.required)throw Error('Contrato inválido: '+c.id);ids.add(c.id);
- const bytes=fs.readFileSync(path.join('src',c.source));
- if(c.version!==versions[c.source.replace('.md','')]||!/^\d+\.\d+\.\d+$/.test(c.version))throw Error('Versão divergente: '+c.id);
- if(c.sizeBytes!==bytes.length||c.sha256!==crypto.createHash('sha256').update(bytes).digest('hex'))throw Error('Integridade divergente: '+c.id);
- if(c.sizeBytes>250000||(c.id==='configuracoes'&&c.sizeBytes>200000))throw Error('Limite do instalador excedido');
- if(!bytes.toString().startsWith('```dataviewjs'))throw Error('Nota DataviewJS inválida');
+// Gera e valida o contrato usado pelo bootstrap e pela Central de Configurações.
+const fs = require('node:fs');
+const path = require('node:path');
+const {createHash} = require('node:crypto');
+
+const root = path.resolve(__dirname, '..');
+const version = '1.4.0';
+const modules = [
+  {id:'configuracoes',name:'Central de Configurações',version:'2.7.0',source:'Configuracoes.md',destination:'Musicas/Sistema/Configurações.md',required:true},
+  {id:'diario',name:'Diário Musical',version:'1.6.0',source:'Diario.Musical.md',destination:'Diário Musical.md',required:false},
+  {id:'relatorio',name:'Relatório Musical',version:'4.0.0',source:'Relatorio.md',destination:'Relatório.md',required:false},
+  {id:'roleta',name:'Roleta Musical',version:'1.4.0',source:'Roleta.md',destination:'Roleta.md',required:false},
+  {id:'monitor',name:'Monitor Musical',version:'1.4.0',source:'Monitor.md',destination:'Monitor.md',required:false}
+];
+const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
+const digest = bytes => createHash('sha256').update(bytes).digest('hex');
+const assets = new Map();
+
+function sourceInfo(source,limit) {
+  const bytes = fs.readFileSync(path.join(root,'src',source));
+  if (!bytes.length || bytes.length>limit) throw Error('Tamanho inválido: '+source);
+  assets.set(source,bytes);
+  return {sha256:digest(bytes),sizeBytes:bytes.length};
 }
-if(!fs.existsSync('docs/CHANGELOG.md'))throw Error('Changelog ausente');
-if(process.argv[2]==='--output'){
- if(!process.argv[3])throw Error('Informe diretório de saída');
- const output=path.resolve(process.argv[3]);fs.mkdirSync(output,{recursive:true});
- for(const c of manifest.components)fs.copyFileSync(path.join('src',c.source),path.join(output,c.source));
- fs.copyFileSync('manifest.json',path.join(output,'manifest.json'));
- fs.copyFileSync('docs/CHANGELOG.md',path.join(output,'CHANGELOG.md'));
- console.log('Oito assets preparados em '+output);
+
+const components = modules.map(({id,name,version,source,destination,required})=>{
+  const info = sourceInfo(source,id==='configuracoes' ? 200000 : 250000);
+  const note = new TextDecoder('utf-8',{fatal:true}).decode(assets.get(source));
+  const block = note.match(/^```dataviewjs\r?\n([\s\S]+)\r?\n```\s*$/);
+  if (!block || !block[1].split('\n').slice(0,115).some(line=>
+    line.startsWith('//') && line.includes('V'+version))) throw Error('Nota ou versão inválida: '+source);
+  new AsyncFunction(block[1]);
+  return {id,name,version,source,destination,...info,required};
+});
+
+const service = {id:'musicbrainz',name:'Serviço MusicBrainz',version:'1.0.0',source:'MusicBrainz.js',storageKey:'ntn-musicbrainz-source-v1'};
+const shared = sourceInfo(service.source,100000);
+const js = new TextDecoder('utf-8',{fatal:true}).decode(assets.get(service.source));
+const scope = {};
+new Function('globalThis',js)(scope);
+if (scope.NoteToNoteMusicBrainz?.version!==service.version ||
+    scope.NoteToNoteMusicBrainz.distribution!=='public' ||
+    typeof scope.NoteToNoteMusicBrainz.searchRecordingDurations!=='function') throw Error('Serviço compartilhado inválido.');
+
+const generated = {
+  schemaVersion:1,project:'Note to Note',release:version,channel:'stable',
+  description:'Manifesto de distribuição dos sistemas Note to Note para Obsidian.',
+  components,sharedAssets:[{...service,...shared}]
+};
+const manifestPath = path.join(root,'manifest.json');
+if (process.argv[2]==='--write-manifest') fs.writeFileSync(manifestPath,JSON.stringify(generated,null,2)+'\n');
+const manifestBytes = fs.readFileSync(manifestPath);
+if (JSON.stringify(JSON.parse(manifestBytes))!==JSON.stringify(generated))
+  throw Error('Manifesto divergente. Regenere com node tools/release.cjs --write-manifest.');
+assets.set('manifest.json',manifestBytes);
+
+if (process.argv[2]==='--output') {
+  if (!process.argv[3]) throw Error('Informe diretório de saída.');
+  const output=path.resolve(process.argv[3]);
+  fs.mkdirSync(output,{recursive:true});
+  if (!fs.lstatSync(output).isDirectory() ||
+      fs.readdirSync(output,{withFileTypes:true}).some(entry=>!entry.isFile()||!assets.has(entry.name)))
+    throw Error('A saída contém arquivos fora da distribuição.');
+  for (const [name,bytes] of assets) fs.writeFileSync(path.join(output,name),bytes);
+  console.log(assets.size+' assets preparados em '+output);
 }
-console.log('Manifesto e seis módulos válidos para v'+manifest.release);
+console.log('Cinco módulos e serviço MusicBrainz validados para v'+version);
